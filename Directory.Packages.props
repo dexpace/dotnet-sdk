@@ -17,11 +17,11 @@
     <!-- The one runtime dependency core may take (roadmap constraint 2, design §2.4), band-matched to the
          net10.0 target: its 10.0.x net10.0 group resolves System.Diagnostics.DiagnosticSource to the in-box
          assembly instead of a package copy. scripts/ci/dependency-audit.cs enforces the band. -->
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.14" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="11.0.0" />
     <!-- The one third-party root of the hosting family, taken only by Dexpace.Sdk.Extensions.DependencyInjection (design §10
          entry 2, phase 9 P9-3). Its closure is the 13 Microsoft.Extensions.* packages of phase 9's V5, all band-matched;
          scripts/ci/dependency-audit.cs names it once, in the package's policy. -->
-    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.12" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="11.0.0" />
   </ItemGroup>
 
   <ItemGroup Label="Build-only analyzers (PrivateAssets=all)">
