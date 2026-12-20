@@ -49,8 +49,9 @@
          task 2.8). Not in the hosting family's closure, so it never reaches a library. -->
     <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="10.0.16" />
     <!-- ResilienceCompositionTests (phase 9 P9-19, V6): the standard resilience handler composed under a named client, to pin the one-retry-layer
-         guidance (XCUT-10). Test-only and on its own 10.x line: nothing here reaches a library's closure. -->
-    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.11.1" />
+         guidance (XCUT-10). Test-only and on dotnet/extensions' own line (11.x, whose Microsoft.Extensions.* runtime dependencies still resolve
+         on the 10.0.x band above): nothing here reaches a library's closure. -->
+    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="11.1.0" />
   </ItemGroup>
 
 </Project>
