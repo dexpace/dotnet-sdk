@@ -272,7 +272,7 @@
         "type": "Project",
         "dependencies": {
           "Dexpace.Sdk.Core": "[0.1.0-alpha.1, )",
-          "Microsoft.Extensions.TimeProvider.Testing": "[10.11.1, )"
+          "Microsoft.Extensions.TimeProvider.Testing": "[11.1.0, )"
         }
       },
       "Microsoft.Extensions.Logging.Abstractions": {
@@ -286,9 +286,9 @@
       },
       "Microsoft.Extensions.TimeProvider.Testing": {
         "type": "CentralTransitive",
-        "requested": "[10.11.1, )",
-        "resolved": "10.11.1",
-        "contentHash": "+ao8Sj5oSSANi3rM1JN0u/76bTE61Afxb2idMhlLjB84Z/bFArnUQeRrXOqzqaqj8bxqPQQUKXwv3jai+IN+GA=="
+        "requested": "[11.1.0, )",
+        "resolved": "11.1.0",
+        "contentHash": "MkFvvv18k1EvIai6dwQp3n6QblZL5CI1awwbADbB5qqni6uUxyi+xgodfw4MgGfFDkOQzgZbvMYpZ2Q1Wz5IqQ=="
       }
     }
   }
