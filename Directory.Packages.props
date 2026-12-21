@@ -9,8 +9,10 @@
     <CentralPackageTransitivePinningEnabled>true</CentralPackageTransitivePinningEnabled>
     <!-- The runtime band of the SDK pinned in global.json. The SDK's implicit toolchain packs (the trimmer pack
          of IsTrimmable libraries) are pinned to it in Directory.Build.targets, so the lock files do not move
-         with the SDK patch. Move it with global.json. -->
-    <DexpaceToolchainPackVersion>10.0.12</DexpaceToolchainPackVersion>
+         with the SDK patch. Move it with global.json. The SDK patch is not free either: the AOT smoke consumer has no
+         lock file, so its NativeAOT compiler and runtime packs are the SDK's bundled ones, and NuGetAudit fails its
+         restore when they carry an advisory (10.0.401's 10.0.12 packs are under GHSA-p3jp-9v83-76w9, fixed in 10.0.14). -->
+    <DexpaceToolchainPackVersion>10.0.16</DexpaceToolchainPackVersion>
   </PropertyGroup>
 
   <ItemGroup Label="Runtime">
