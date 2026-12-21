@@ -439,7 +439,7 @@ Bottom-up, the layers are:
 
 ## Development
 
-The .NET SDK is pinned in `global.json` (`10.0.401`, rolling forward to the latest patch), and every project
+The .NET SDK is pinned in `global.json` (`10.0.405`, rolling forward to the latest patch), and every project
 targets `net10.0`.
 
 ```bash

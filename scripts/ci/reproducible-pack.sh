@@ -4,7 +4,8 @@
 #
 # NFR-12's build half (design §9.2; phase 10, P10-14): pack every library twice from two checkouts of HEAD at DIFFERENT paths, with
 # SOURCE_DATE_EPOCH pinned to the commit time, and require byte-identical packages (.nupkg and .snupkg). The compiler is
-# already deterministic (Deterministic + ContinuousIntegrationBuild); SOURCE_DATE_EPOCH fixes the zip-entry timestamps of the package containers; and
+# already deterministic (Deterministic + ContinuousIntegrationBuild); SOURCE_DATE_EPOCH fixes the zip-entry timestamps of the package containers
+# (through NuGet's DeterministicTimestamp, which Directory.Build.props sets from it: SDK 10.0.405's pack targets no longer read the variable); and
 # the two different paths prove that no absolute path leaks into an artefact (the assembly embeds a pdb path when nothing maps it), which packing
 # twice in one directory cannot see. Reproducibility across paths holds for a git checkout, which CI always is; a source tarball with no .git is not
 # a reproducible input. The checkouts are `git worktree`s of HEAD, so what is packed is HEAD, not uncommitted edits (a dirty tree is warned about).

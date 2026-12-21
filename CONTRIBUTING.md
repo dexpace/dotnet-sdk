@@ -11,7 +11,7 @@ requests are welcome; this page is the flow they go through.
 The repository is one solution, `Dexpace.Sdk.sln`: five packages under `src/`, their test projects
 and a NativeAOT smoke consumer under `tests/`. A second solution, `tools/Dexpace.Tools.sln`, builds
 the repository's own tools (the knowledge CLI and the housekeeping skill). Every project targets
-**`net10.0`**, and the .NET SDK is pinned in `global.json` (`10.0.401`, rolling forward to the latest
+**`net10.0`**, and the .NET SDK is pinned in `global.json` (`10.0.405`, rolling forward to the latest
 patch only). Nothing else is needed; NuGet packages come from nuget.org (`nuget.config`).
 
 ```bash

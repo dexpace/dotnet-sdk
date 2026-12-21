@@ -71,10 +71,16 @@ jobs:
         with:
           fetch-depth: 0
 
+      # The pack twice and compare step runs on exactly the SDK global.json pins (reproducible-pack.sh sets "rollForward": "disable"), so the
+      # pinned version is installed as such: setup-dotnet's global-json-file input resolves "latestPatch" to the feature band's newest patch.
+      - name: Read the pinned SDK
+        id: sdk
+        run: echo "version=$(jq -r .sdk.version global.json)" >> "$GITHUB_OUTPUT"
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          global-json-file: global.json
+          dotnet-version: ${{ steps.sdk.outputs.version }}
 
       - name: Restore (locked)
         run: dotnet restore Dexpace.Sdk.sln --locked-mode
@@ -149,7 +155,7 @@ jobs:
           fi
 
       - name: Download packages
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@v8
         with:
           name: packages
           path: packages
@@ -159,7 +165,7 @@ jobs:
         run: sha256sum --check SHA256SUMS
 
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             packages/*.nupkg
