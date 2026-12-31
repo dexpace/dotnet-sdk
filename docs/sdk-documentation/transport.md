@@ -20,7 +20,7 @@ What a constructor takes states who owns what. Pass a handler and you keep it; p
 |---|---|---|---|---|
 | `()`, `(ILogger)`, `(SystemNetHttpClientOptions)` | owned, built by the transport | owned `SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = options.AllowCookies, MaxResponseDrainSize = 0 }` (`UseCookies = false` by default), disposed with the transport | `SystemNetHttpClientOptions.Proxy`, else direct | only when the proxy is an HTTP proxy that carries credentials |
 | `(HttpMessageHandler)`, `(HttpMessageHandler, SystemNetHttpClientOptions)` | owned, an `HttpClient` the transport builds over your handler | **yours**: never disposed, never changed; rejected if primary follows redirects or keeps a cookie jar (`UseCookies = true`) unless `AllowCookies = true` | yours; `Proxy` in the options throws | yes (the chain is opaque) |
-| `(HttpClient)`, `(HttpClient, ILogger)`, `(HttpClient, SystemNetHttpClientOptions)` | **yours**: never disposed, never changed; its `Timeout` stays an outer bound, and the transport's 100 s default cuts a longer one | invisible (its cookie jar and drain settings cannot be inspected or changed; `AllowCookies = true` throws) | yours; `Proxy` in the options throws | yes |
+| `(HttpClient)`, `(HttpClient, ILogger)`, `(HttpClient, SystemNetHttpClientOptions)` | **yours**: never disposed, never changed; its `Timeout` stays an outer bound, and the transport's 100 s default cuts a longer one; default credential headers (`Authorization`, `Proxy-Authorization`, `Cookie`) on `DefaultRequestHeaders` throw | invisible (its cookie jar and drain settings cannot be inspected or changed; `AllowCookies = true` throws) | yours; `Proxy` in the options throws | yes |
 
 ```csharp
 // Owned: nothing to dispose but the transport. No proxy, no shared cookie jar, no drain-on-dispose reuse, and no environment variable is read.
@@ -46,6 +46,22 @@ cookie jar, either set `AllowCookies = true` on the owned construction, or enabl
 and pass `new SystemNetHttpClientOptions { AllowCookies = true }` to `new SystemNetHttpClient(handler, options)`. Explicit
 `Cookie` headers placed on a request by the caller are always sent regardless of `AllowCookies`.
 
+**Borrowed `HttpClient` credential default headers and `DelegatingHandler` caveat (`REDIR-7`, `REDIR-9`, `XCUT-17`, `XCUT-18`, `TRANSPORT-15`; phase 13, #186).**
+`HttpClient.DefaultRequestHeaders` is applied by `System.Net.Http` below `RedirectPolicy`, so a credential header placed there
+would be stamped onto every redirect hop and leak on a cross-origin redirect. Every borrowed `HttpClient` constructor therefore
+refuses a client whose `DefaultRequestHeaders` contains `Authorization`, `Proxy-Authorization`, or `Cookie` (case-insensitive,
+including values added via `TryAddWithoutValidation`), throwing `ArgumentException` naming the offending header and the SDK's
+auth policies (`BearerTokenAuthPolicy`, `BasicAuthPolicy`, `ApiKeyAuthPolicy`, `MultiSchemeAuthPolicy`), without mutating
+`DefaultRequestHeaders` (`TRANSPORT-15`) or echoing any header value (`XCUT-18`). Both `ExecuteAsync` (through a faulted task,
+`TRANSPORT-21` / `ASYNC-1`) and `Execute` re-check before each send and fail with `InvalidOperationException` if one of those
+headers is added after construction. Non-credential default headers (such as `User-Agent`, `Accept`, or custom tracing headers)
+remain accepted.
+
+A custom `DelegatingHandler` on a borrowed `HttpClient` or a caller-supplied handler chain likewise runs below `RedirectPolicy`
+and will re-stamp credentials on cross-origin redirects unless authentication is performed through the SDK's auth policies
+(`BearerTokenAuthPolicy`, `BasicAuthPolicy`, `ApiKeyAuthPolicy`, `MultiSchemeAuthPolicy`). Exposing a trust-origin signal on
+`HttpRequestMessage.Options` for custom handlers waits for the runtime trust boundary in `#194`.
+
 **Response draining on dispose and synchronous read cancellation (`TRANSPORT-25`, `TRANSPORT-7`; phase 13, #181, #149, #148, #185).** By default `SocketsHttpHandler` drains
 up to `MaxResponseDrainSize` (1 MiB) for up to `ResponseDrainTimeout` (2 s) when an unread response is disposed, so it can
 return the connection to its pool. If another thread is still reading that response body when `Response.Dispose()` runs,
@@ -64,7 +80,8 @@ the multiplexed connection reusable.
 
 **What cannot be promised over a borrowed `HttpClient` (or a caller-built handler without `CreatePrimaryHandler`).** Over a
 **borrowed `HttpClient`**, the SDK never inspects or mutates its handler (`TRANSPORT-15`), so three transport-level guarantees
-cannot be promised and must be configured on the client's own handler instead:
+cannot be promised and must be configured on the client's own handler instead (and custom credential-stamping `DelegatingHandler`s
+still run below `RedirectPolicy`, as noted above):
 
 - **Cookie jar uninspectable:** `UseCookies` cannot be verified or disabled (configure `UseCookies = false` on your handler
   yourself; passing `AllowCookies = true` with a borrowed `HttpClient` throws `ArgumentException`).
@@ -322,11 +339,12 @@ longer re-sent by the native client; that is a fix of `TRANSPORT-2`, not a break
 | 11 | the owned transport and the DI named client no longer let `SocketsHttpHandler` re-send a body-less `GET`, `HEAD`, `OPTIONS`, `DELETE` or `TRACE`; it reaches the server once, bar the idle-connection window (it used to arrive up to four times) | nothing to do; retry through the SDK's pipeline. A handler you supply keeps the native retry |
 | 12 | the message of a native request failure says whether the request could not be sent or no response was received | do not parse the message |
 
-**Phase 13 (#182)**:
+**Phase 13 (#182, #186)**:
 
 | # | Change | Migration |
 |---|---|---|
 | 13 | the owned transport and the DI named client disable the shared cookie jar (`UseCookies = false`), and the handler constructor rejects a primary handler with `UseCookies = true` unless `AllowCookies = true` | pass explicit `Cookie` headers on requests, or set `UseCookies = false` on your handler; to opt in to a shared jar, set `SystemNetHttpClientOptions.AllowCookies = true` (and `handler.UseCookies = true` on a caller-supplied handler) |
+| 14 | the borrowed `HttpClient` constructors reject `DefaultRequestHeaders` containing `Authorization`, `Proxy-Authorization`, or `Cookie` (`ArgumentException`), and `ExecuteAsync`/`Execute` reject post-construction additions (`InvalidOperationException`) | remove credential headers from `HttpClient.DefaultRequestHeaders` and authenticate with an SDK auth policy (`BearerTokenAuthPolicy`, `BasicAuthPolicy`, `ApiKeyAuthPolicy`, or `MultiSchemeAuthPolicy`) instead |
 
 ## Factory-built chains (`TRANSPORT-1`, `-7`, `-15`, `-25`, `-29`, `-30`; phase 9, P9-12; phase 13, #182, #181, #149, #148, #185)
 

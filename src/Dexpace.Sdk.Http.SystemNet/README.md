@@ -33,7 +33,11 @@ unset, and a `PlaintextStreamFilter` that ends the native re-send), for a primar
   closes the connection promptly rather than draining and returning it to the pool; over a borrowed `HttpClient` or
   caller-owned handler, configure `MaxResponseDrainSize = 0` yourself if you dispose responses concurrently with blocking reads.
 - **Redirects.** The adapter's own client never follows a redirect. A caller-supplied client that follows one anyway fails the
-  call with an `SdkException` naming `AllowAutoRedirect`.
+  call with an `SdkException` naming `AllowAutoRedirect`. Borrowed `HttpClient` constructors also refuse `DefaultRequestHeaders`
+  containing `Authorization`, `Proxy-Authorization`, or `Cookie` (throwing `ArgumentException` at construction and
+  `InvalidOperationException` if added later), because default headers and custom `DelegatingHandler`s run below `RedirectPolicy`
+  and would leak credentials on cross-origin redirects; authenticate with an SDK auth policy (`BearerTokenAuthPolicy`,
+  `BasicAuthPolicy`, `ApiKeyAuthPolicy`, `MultiSchemeAuthPolicy`) instead.
 - **Cookies.** The adapter's own handler sets `UseCookies = false` by default so `Set-Cookie` responses are never stored or shared
   across callers; explicit `Cookie` headers on a request are always sent. Set `SystemNetHttpClientOptions.AllowCookies = true` to
   opt in on the owned client or to accept a caller handler with `UseCookies = true`. Over a borrowed `HttpClient`, its cookie jar
