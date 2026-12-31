@@ -150,6 +150,9 @@ route, and an IL scan test guards it. Two sources (including `ConfigureTransport
 - `Auth:*` binds the redacting credentials. `UseAuth(descriptor)` installs a `MultiSchemeAuthPolicy` over the descriptor a generated SDK owns and those credentials; `UseAuthPolicy(sp => policy)` installs any other
   (a `ChallengeAuthPolicy`, your own); the two cannot be combined. `ConfigureCredentials((sp, credentials) => credentials with { Token = ... })` adds what configuration cannot hold. Credentials with neither
   fail validation: credentials that are silently not sent are the misconfiguration nobody sees. No failure message, `ToString` or log line contains a configured secret.
+- **The registered pipeline's token cache is shared across requests.** A keyed `HttpPipeline` registered by `AddDexpaceClient` is a singleton whose `AccessTokenCache` keys strictly by scopes and claims, never by caller or user.
+  Do not attach a `TokenCredential` that reads ambient per-user state (such as on-behalf-of or current-user context) to a singleton pipeline; build one `HttpPipeline` per user over the shared keyed `IAsyncHttpClient` transport
+  instead ([`auth.md`](./auth.md#the-token-cache)).
 
 ## One retry layer (`XCUT-10`, design §6.1, §11 item 24; P9-19; V6)
 

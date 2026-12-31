@@ -14,9 +14,18 @@ namespace Dexpace.Sdk.Core.Auth;
 /// <see cref="GetTokenAsync"/>; override it when a truly synchronous code path exists.
 /// </para>
 /// <para>
-/// Tokens are typically obtained through an <c>AccessTokenCache</c> rather than calling
+/// Tokens are typically obtained through an <see cref="AccessTokenCache"/> rather than calling
 /// this type directly, so that caching, proactive refresh, and single-flight behaviour are
 /// applied automatically.
+/// </para>
+/// <para>
+/// <see cref="AccessTokenCache"/> keys cached tokens strictly by <see cref="TokenRequestContext"/>
+/// (<see cref="TokenRequestContext.Scopes"/> and <see cref="TokenRequestContext.Claims"/>) and is shared
+/// by every caller using the same pipeline. A <see cref="TokenCredential"/> must therefore represent one
+/// principal and must not depend on ambient per-user state (such as <c>AsyncLocal&lt;T&gt;</c> or an
+/// on-behalf-of current-user context), or one user's cached token will be served to another user requesting
+/// the same scopes. In a multi-user application, build one <see cref="Pipeline.HttpPipeline"/> (with its
+/// own credential and auth policy) per user over a shared transport instead.
 /// </para>
 /// </remarks>
 public abstract class TokenCredential

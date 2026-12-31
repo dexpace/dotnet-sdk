@@ -107,18 +107,22 @@ public sealed partial class ServerSentEventStream : IAsyncEnumerable<ServerSentE
     /// </summary>
     /// <remarks>
     /// <para>
-    /// <b>Ownership transfers on the call, success or failure.</b> The common shape is
-    /// <c>await using var events = ServerSentEventStream.FromResponse(await pipeline.SendAsync(request, ct));</c>; if a
-    /// failure here left the response with the caller, that line would leak it. So when the response is rejected (or
-    /// <paramref name="maxLineBytes"/> or <paramref name="maxEventBytes"/> is invalid) the response is disposed before the exception
-    /// is thrown, and a failure of that dispose is attached to the exception rather than replacing it.
+    /// <b>Ownership transfers on the call, success or failure.</b> A common shape (when the pipeline installs
+    /// <see cref="Pipeline.Policies.ErrorMappingPolicy"/>, or after calling <see cref="Response.EnsureSuccessAsync"/>)
+    /// is <c>await using var events = ServerSentEventStream.FromResponse(response);</c>; if a failure here left the
+    /// response with the caller, a one-line call over <c>SendAsync</c> would leak it. So when the response is rejected
+    /// (or <paramref name="maxLineBytes"/> or <paramref name="maxEventBytes"/> is invalid) the response is disposed
+    /// before the exception is thrown, and a failure of that dispose is attached to the exception rather than replacing it.
     /// </para>
     /// <para>
     /// A response with no body to stream is rejected loudly: status 204, 205 or 304; a <c>HEAD</c> request; a
     /// <c>Content-Length</c> of zero; or an absent body. The message names the reason and never the URL. There is no
-    /// status or <c>Content-Type</c> check: the default pipeline's error mapping already throws on a 4xx or 5xx, servers
-    /// mislabel event streams, and conventions stay out of core (SSE-37, P7b-18). Set <c>Accept: text/event-stream</c> on
-    /// the request yourself.
+    /// status or <c>Content-Type</c> check: <see cref="Pipeline.DexpacePipeline.CreateDefault"/> does not install
+    /// <see cref="Pipeline.Policies.ErrorMappingPolicy"/> and returns 4xx and 5xx as ordinary <see cref="Response"/>
+    /// values, so without calling <see cref="Response.EnsureSuccessAsync"/> (or <see cref="Response.EnsureSuccess"/>)
+    /// or adding <see cref="Pipeline.Policies.ErrorMappingPolicy"/> first, an error response such as a 401 JSON body
+    /// reads as an empty event stream. Servers also mislabel event streams, and conventions stay out of core
+    /// (SSE-37, P7b-18). Set <c>Accept: text/event-stream</c> on the request yourself.
     /// </para>
     /// <para>
     /// Nothing is read here: the body stream is opened lazily at the first pull (P7b-10), so a stream that is never

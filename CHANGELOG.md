@@ -91,6 +91,14 @@ Not built, each with a trigger (`docs/first-release.md`, "Post-v1 packages"):
 
 The first publish itself is held on the lead's actions (nuget.org organisation and `Dexpace.*` prefix, trusted publishing, the `nuget` environment, the `main` ruleset): `docs/first-release.md`.
 
+### Phase 13 — Security and stand-alone defects (#189)
+
+#### Documentation
+
+- **Rewrote the garbled XML summary on `PipelineRunner`** (#175): replaced the search-and-replace artifact (`The "continuation" continuation...`) with a clear description of the pipeline continuation passed to `HttpPipelinePolicy.ProcessAsync` and `Process`.
+- **Corrected the SSE error-mapping note** (#178, documentation fix; runtime default unchanged): removed the false claim in `docs/sdk-documentation/sse.md` and `ServerSentEventStream.FromResponse` XML remarks that the default pipeline throws on `4xx`/`5xx`; `DexpacePipeline.CreateDefault` does not install `ErrorMappingPolicy` and returns `4xx`/`5xx` as ordinary `Response` values, so callers must call `await response.EnsureSuccessAsync(cancellationToken)` (or add `ErrorMappingPolicy`) before `ServerSentEventStream.FromResponse(response)` so an error body is not read as an empty stream.
+- **Documented the shared token cache limit** (#187, documentation note; runtime behaviour unchanged): noted on `TokenCredential`, `docs/sdk-documentation/auth.md` (with a compiling example of one `HttpPipeline` per user over a shared `SystemNetHttpClient`), and `docs/sdk-documentation/dependency-injection.md` that `AccessTokenCache` keys strictly by `TokenRequestContext` (`Scopes` and `Claims`) and is shared across every caller of a pipeline, so credentials must not rely on ambient per-user state.
+
 ### Security
 
 Roadmap phase 1, defects S1–S9, each pinned by a `[Trait("Category", "Security")]` regression test in
