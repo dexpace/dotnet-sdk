@@ -9,6 +9,7 @@
 using Dexpace.Sdk.Core.Errors;
 using Dexpace.Sdk.Core.Http.Common;
 using Dexpace.Sdk.Core.Http.Request;
+using Dexpace.Sdk.TestSupport.Threading;
 using Xunit;
 
 namespace Dexpace.Sdk.Core.Tests.Http.Requests;
@@ -48,12 +49,11 @@ public class SingleUseBodyTests
     {
         const int Contenders = 16;
         var body = SingleUse();
-        using var barrier = new Barrier(Contenders);
-        var tasks = Enumerable.Range(0, Contenders).Select(contender => Task.Run(
-            async () =>
+
+        var results = await Contention.RaceAsync(
+            Contenders,
+            async _ =>
             {
-                barrier.SignalAndWait(Token);
-                _ = contender;
                 try
                 {
                     await body.WriteToAsync(new MemoryStream(), Token);
@@ -64,9 +64,7 @@ public class SingleUseBodyTests
                     return false;
                 }
             },
-            Token)).ToList();
-
-        var results = await Task.WhenAll(tasks);
+            Token);
 
         Assert.Single(results, admitted => admitted);
     }
@@ -131,15 +129,14 @@ public class SingleUseBodyTests
     {
         const int Contenders = 16;
         var body = SingleUse();
-        using var barrier = new Barrier(Contenders);
-        var tasks = Enumerable.Range(0, Contenders).Select(contender => Task.Run(
-            async () =>
+
+        var results = await Contention.RaceAsync(
+            Contenders,
+            async _ =>
             {
-                barrier.SignalAndWait(Token);
-                _ = contender;
                 try
                 {
-                    _ = await body.ToReplayableAsync(Token);
+                    await body.ToReplayableAsync(Token);
                     return true;
                 }
                 catch (StreamConsumedException)
@@ -147,9 +144,7 @@ public class SingleUseBodyTests
                     return false;
                 }
             },
-            Token)).ToList();
-
-        var results = await Task.WhenAll(tasks);
+            Token);
 
         Assert.Single(results, drained => drained);
     }
