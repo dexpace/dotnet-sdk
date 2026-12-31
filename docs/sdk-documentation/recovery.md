@@ -71,12 +71,17 @@ including `OperationCanceledException`: the token stays cancelled (`RECOV-11`). 
 `ExceptionDispatchInfo`, the same instance with no wrapper (`RECOV-10`). The transport is a per-call argument: the dispatcher owns
 none, disposes none and holds no state, so one instance serves both transport forms.
 
-## `ErrorMappingStep` and the 1 MiB cap
+## `ErrorMappingStep` and the 1 MiB / 5 s capture bounds
 
 `ErrorMappingStep.Instance` maps only 400 to 599 to `HttpResponseException`, over a replayable copy of the body buffered by the one
-error-body capture in core (`RECOV-15`, `RECOV-16`). The drain stops at `Response.MaxBufferedErrorBytes` (1 MiB) with a hard,
-markerless truncation, and the original response is disposed whether or not the drain completed. Every other status is returned by
-reference with its body never opened, read or disposed. `Response.EnsureSuccessAsync` uses the same capture.
+error-body capture in core (`RECOV-15`, `RECOV-16`, `BODY-30`). The drain stops at `Response.MaxBufferedErrorBytes` (1 MiB) with a hard,
+markerless truncation and is also capped by a **5-second absolute time limit** (`#185`) so a stalled or trickling error body cannot hold
+calling threads past configured timeouts. When the 5-second drain limit fires while the caller's token is still unsignalled, the capture
+keeps the bytes read so far, disposes the original response on the calling flow (never from a timer thread; `#181`), and still reports the
+`HttpResponseException` carrying that partial body; when the caller's token (or `OverallTimeout`) fires first, the original response is
+disposed quietly and `OperationCanceledException` carrying the caller's token propagates instead. Every other status is returned by
+reference with its body never opened, read or disposed. `Response.EnsureSuccess`, `Response.EnsureSuccessAsync`, `RetryEngine`,
+`RecoveryDispatcher`, and `SuccessDeserializingHandler` all share this capture.
 
 ## `IdempotencyKeyStep` and `ClientIdentityStep`
 

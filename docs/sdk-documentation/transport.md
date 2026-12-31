@@ -46,23 +46,40 @@ cookie jar, either set `AllowCookies = true` on the owned construction, or enabl
 and pass `new SystemNetHttpClientOptions { AllowCookies = true }` to `new SystemNetHttpClient(handler, options)`. Explicit
 `Cookie` headers placed on a request by the caller are always sent regardless of `AllowCookies`.
 
-**Response draining on dispose (`TRANSPORT-25`, `TRANSPORT-7`; phase 13, #181, #149).** By default `SocketsHttpHandler` drains
+**Response draining on dispose and synchronous read cancellation (`TRANSPORT-25`, `TRANSPORT-7`; phase 13, #181, #149, #148, #185).** By default `SocketsHttpHandler` drains
 up to `MaxResponseDrainSize` (1 MiB) for up to `ResponseDrainTimeout` (2 s) when an unread response is disposed, so it can
 return the connection to its pool. If another thread is still reading that response body when `Response.Dispose()` runs,
 draining can return the connection to the pool with the first reader still attached — handing the next caller's response to
 that reader — or stall a blocking reader on an open-ended chunked stream for the full 2 s drain timeout. `CreatePrimaryHandler`
 therefore sets `MaxResponseDrainSize = 0` so disposing an unread response closes the connection at once, and the transport's
-response body cancels any in-flight asynchronous read before disposing the underlying `HttpResponseMessage`. Over a
-**borrowed `HttpClient`** or a **caller-owned handler**, the SDK cannot inspect or change the handler's `MaxResponseDrainSize`
-or `ResponseDrainTimeout`: configure `MaxResponseDrainSize = 0` on your `SocketsHttpHandler` yourself (or build it with
-`CreatePrimaryHandler`) if you dispose responses concurrently with blocking reads.
+response body cancels any in-flight asynchronous read before disposing the underlying `HttpResponseMessage`.
 
-Over a **borrowed `HttpClient`**, its handler and cookie jar cannot be inspected or changed (`TRANSPORT-15`): configure
-`UseCookies = false` and `MaxResponseDrainSize = 0` on the client's handler yourself, and passing `AllowCookies = true` with a borrowed `HttpClient` throws
-`ArgumentException`. A primary of any other type is accepted (inspecting it would take reflection) and the redirect last-line
-check still applies to every construction: a final request URI that differs from the one sent in scheme, host, port or path
-fails the call with a non-retryable `SdkException`, because a credential may already have crossed an origin. A chain whose
-innermost `DelegatingHandler` has no inner handler yet is accepted (`IHttpClientFactory` assigns it later).
+The transport's response body stream also implements `ICancellableReadStream`, so cancelling a blocked synchronous read
+(`ReadAsBytes(ct)`, `ReadAsString(ct)`, `ReadValue<T>(serde, ct)`, `OpenRead(ct)` + `Stream.Read`, and Core's bounded
+error-body capture) ends promptly with an `OperationCanceledException` carrying the caller's token and leaves the transport
+usable for subsequent requests: over HTTP/1.x (plain TCP and TLS, including mid-TLS-record stalls), `CreatePrimaryHandler`'s
+`PlaintextStreamFilter` (`FirstResponseByteStream`) aborts the underlying `NetworkStream`/`SslStream` without ever disposing
+`HttpResponseMessage` from another thread; over HTTP/2+, disposing the per-stream content stream sends `RST_STREAM` and keeps
+the multiplexed connection reusable.
+
+**What cannot be promised over a borrowed `HttpClient` (or a caller-built handler without `CreatePrimaryHandler`).** Over a
+**borrowed `HttpClient`**, the SDK never inspects or mutates its handler (`TRANSPORT-15`), so three transport-level guarantees
+cannot be promised and must be configured on the client's own handler instead:
+
+- **Cookie jar uninspectable:** `UseCookies` cannot be verified or disabled (configure `UseCookies = false` on your handler
+  yourself; passing `AllowCookies = true` with a borrowed `HttpClient` throws `ArgumentException`).
+- **Synchronous reads unbounded on HTTP/1.x:** without `CreatePrimaryHandler`'s `PlaintextStreamFilter`, a `CancellationToken`
+  on a synchronous HTTP/1.x read cannot interrupt a blocked `Stream.Read` mid-read (the SDK will never dispose a pooled
+  `HttpResponseMessage` from another thread to work around it, because of `#181`). Use `CreatePrimaryHandler`, HTTP/2, or the
+  asynchronous read methods.
+- **Drain-on-dispose uncontrolled:** `MaxResponseDrainSize` and `ResponseDrainTimeout` cannot be inspected or changed (configure
+  `MaxResponseDrainSize = 0` on your `SocketsHttpHandler` yourself, or build it with `CreatePrimaryHandler`, if you dispose
+  responses concurrently with blocking reads).
+
+A primary handler of any non-`SocketsHttpHandler`/non-`HttpClientHandler` type is accepted (inspecting it would take reflection)
+and the redirect last-line check still applies to every construction: a final request URI that differs from the one sent in
+scheme, host, port or path fails the call with a non-retryable `SdkException`, because a credential may already have crossed an
+origin. A chain whose innermost `DelegatingHandler` has no inner handler yet is accepted (`IHttpClientFactory` assigns it later).
 
 `SystemNetHttpClientOptions` is a sealed record validated where it is set (a `with` expression cannot bypass it) and read once, at
 construction:
@@ -311,11 +328,11 @@ longer re-sent by the native client; that is a fix of `TRANSPORT-2`, not a break
 |---|---|---|
 | 13 | the owned transport and the DI named client disable the shared cookie jar (`UseCookies = false`), and the handler constructor rejects a primary handler with `UseCookies = true` unless `AllowCookies = true` | pass explicit `Cookie` headers on requests, or set `UseCookies = false` on your handler; to opt in to a shared jar, set `SystemNetHttpClientOptions.AllowCookies = true` (and `handler.UseCookies = true` on a caller-supplied handler) |
 
-## Factory-built chains (`TRANSPORT-1`, `-7`, `-15`, `-25`, `-29`, `-30`; phase 9, P9-12; phase 13, #182, #181, #149)
+## Factory-built chains (`TRANSPORT-1`, `-7`, `-15`, `-25`, `-29`, `-30`; phase 9, P9-12; phase 13, #182, #181, #149, #148, #185)
 
-*Added 2026-10-13 (phase 9); updated for #182, #181 and #149 (phase 13).* `SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds: `AllowAutoRedirect = false`, `UseCookies = options.AllowCookies` (`false` by default), `MaxResponseDrainSize = 0` (so disposing an unread response closes its connection promptly rather than draining and pooling an active connection or delaying a blocking reader for 2 s), `UseProxy` only when `Proxy` is set (through the
+*Added 2026-10-13 (phase 9); updated for #182, #181, #149, #148 and #185 (phase 13).* `SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds: `AllowAutoRedirect = false`, `UseCookies = options.AllowCookies` (`false` by default), `MaxResponseDrainSize = 0` (so disposing an unread response closes its connection promptly rather than draining and pooling an active connection or delaying a blocking reader for 2 s), `UseProxy` only when `Proxy` is set (through the
 internal adapter over `ProxyOptions`), server `Credentials` unset, and the `TRANSPORT-30` warnings through `options.Logger`. The owned construction is built on it, so the invariants have one source. The caller owns the returned handler: pass it as the
 primary of a chain given to `new SystemNetHttpClient(chain, options)` with `options.Proxy` left `null` (that constructor refuses a proxy: a handler you own keeps its own). To opt in to a shared cookie jar through the returned handler, build it with `AllowCookies = true` (or set `handler.UseCookies = true` and an optional `CookieContainer`) and pass `AllowCookies = true` in `options` to `new SystemNetHttpClient(chain, options)`. The DI package builds each named client's primary this way and
-composes it with `IHttpClientFactory`'s chain; see [`dependency-injection.md`](./dependency-injection.md). Since phase 11 the handler also carries the `PlaintextStreamFilter` that ends the native re-send (`TRANSPORT-2`, above), so a
-chain built on it has the guarantee and a chain built on a handler of your own does not. The handler constructor's check walks the chain to the primary, so a factory chain whose primary was left at its defaults
+composes it with `IHttpClientFactory`'s chain; see [`dependency-injection.md`](./dependency-injection.md). Since phase 11 the handler also carries the `PlaintextStreamFilter` (`FirstResponseByteStream`) that ends the native re-send (`TRANSPORT-2`, above) and, since phase 13 (`#148`, `#185`), aborts a blocked HTTP/1.x synchronous read (plain TCP or TLS) when the caller's `CancellationToken` or Core's error-body drain limit fires, so a
+chain built on it has both guarantees and a chain built on a handler of your own does not. The handler constructor's check walks the chain to the primary, so a factory chain whose primary was left at its defaults
 (`AllowAutoRedirect = true` or, unless `AllowCookies = true`, `UseCookies = true`) is refused.

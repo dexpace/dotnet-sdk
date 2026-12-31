@@ -48,7 +48,9 @@ public sealed class DisposalAwareStreamTests
         Assert.Equal(2, stream.Read(array, 0, 2));
         Assert.Equal<byte>([2, 3], array);
         Span<byte> span = stackalloc byte[1];
+#pragma warning disable xUnit1051 // Explicitly tests the token-less Stream.Read(Span<byte>) overload.
         Assert.Equal(1, stream.Read(span));
+#pragma warning restore xUnit1051
         Assert.Equal(4, span[0]);
         Assert.Equal(1, await stream.ReadAsync(array.AsMemory(0, 1), Ct));
         Assert.Equal(5, array[0]);
@@ -88,7 +90,10 @@ public sealed class DisposalAwareStreamTests
         Assert.False(stream.CanSeek);
         Assert.Throws<ObjectDisposedException>(() => stream.ReadByte());
         Assert.Throws<ObjectDisposedException>(() => stream.Read(new byte[1], 0, 1));
+#pragma warning disable xUnit1051 // Explicitly tests the token-less Stream.Read(Span<byte>) overload.
         Assert.Throws<ObjectDisposedException>(() => stream.Read(new byte[1].AsSpan()));
+#pragma warning restore xUnit1051
+        Assert.Throws<ObjectDisposedException>(() => stream.Read(new byte[1].AsSpan(), Ct));
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => _ = await stream.ReadAsync(new byte[1].AsMemory(), Ct));
         await Assert.ThrowsAsync<ObjectDisposedException>(async () => _ = await stream.ReadAsync(new byte[1], 0, 1, Ct));
         Assert.Throws<ObjectDisposedException>(() => stream.CopyTo(Stream.Null));

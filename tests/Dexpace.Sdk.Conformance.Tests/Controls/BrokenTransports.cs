@@ -972,4 +972,80 @@ internal static class BrokenTransports
 
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
+
+    /// <summary>
+    /// A transport whose response body stream ignores the <see cref="CancellationToken"/> passed to <see cref="Stream.ReadAsync(Memory{byte}, CancellationToken)"/>,
+    /// so a blocked body read does not cancel when the caller's token fires (<c>TRANSPORT-7</c>).
+    /// </summary>
+    internal static IAsyncHttpClient IgnoringBodyReadCancellation() =>
+        Rewriting(response => new Response(
+            response.Request,
+            response.Status,
+            response.Protocol,
+            response.Headers,
+            new TokenIgnoringBody(response.Body)));
+
+    private sealed class TokenIgnoringBody(ResponseBody inner) : ResponseBody
+    {
+        public override MediaType? ContentType => inner.ContentType;
+
+        public override long ContentLength => inner.ContentLength;
+
+        public override async Task<Stream> OpenReadAsync(CancellationToken cancellationToken = default) =>
+            new TokenIgnoringStream(await inner.OpenReadAsync(cancellationToken));
+
+        public override Stream OpenRead(CancellationToken cancellationToken = default) =>
+            new TokenIgnoringStream(inner.OpenRead(cancellationToken));
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class TokenIgnoringStream(Stream inner) : Stream
+    {
+        public override bool CanRead => inner.CanRead;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.ReadAsync(buffer, CancellationToken.None);
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.ReadAsync(buffer, offset, count, CancellationToken.None);
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
 }

@@ -25,7 +25,7 @@ internal sealed class HttpResponseMessageBody : ResponseBody
     private readonly HttpResponseMessage _message;
     private readonly CancellationTokenSource _disposing = new();
     private readonly CancellationToken _disposingToken;
-    private Stream? _stream;
+    private DisposalAwareStream? _stream;
     private SemaphoreSlim? _opening;
     private int _closed;
 
@@ -66,11 +66,13 @@ internal sealed class HttpResponseMessageBody : ResponseBody
 
     // The synchronous twin (P3a-5): it shares the one handle with OpenReadAsync, so an open in either order returns the same
     // stream, and it reads the live content stream without a thread-pool hop. Phase 7b needed it for the blocking
-    // server-sent-events views over this transport.
+    // server-sent-events views over this transport. Binds cancellationToken on the returned handle so plain Stream.Read
+    // calls (including ServerSentEventStream.AsEnumerable) honour cancellation promptly (#148).
     public override Stream OpenRead(CancellationToken cancellationToken = default)
     {
         if (Opened() is { } opened)
         {
+            opened.BindOpenToken(cancellationToken);
             return opened;
         }
 
@@ -78,7 +80,9 @@ internal sealed class HttpResponseMessageBody : ResponseBody
         gate.Wait(cancellationToken);
         try
         {
-            return Opened() ?? Publish(_message.Content.ReadAsStream(cancellationToken));
+            var handle = Opened() ?? Publish(_message.Content.ReadAsStream(cancellationToken));
+            handle.BindOpenToken(cancellationToken);
+            return handle;
         }
         finally
         {
@@ -97,7 +101,7 @@ internal sealed class HttpResponseMessageBody : ResponseBody
     private SemaphoreSlim OpeningGate() => LazyInitializer.EnsureInitialized(ref _opening, static () => new SemaphoreSlim(1, 1));
 
     // The handle once it exists; throws when the body was disposed, so a queued open reports the dispose, not a stale stream.
-    private Stream? Opened()
+    private DisposalAwareStream? Opened()
     {
         ThrowIfClosed();
         return Volatile.Read(ref _stream);
@@ -113,7 +117,7 @@ internal sealed class HttpResponseMessageBody : ResponseBody
             ThrowIfClosed();
         }
 
-        var handle = new DisposalAwareStream(obtained, _disposingToken);
+        var handle = new DisposalAwareStream(obtained, isHttp2OrHigher: _message.Version.Major >= 2, _disposingToken);
         Volatile.Write(ref _stream, handle);
         return handle;
     }

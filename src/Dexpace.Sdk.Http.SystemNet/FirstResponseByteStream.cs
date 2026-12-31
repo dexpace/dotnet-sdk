@@ -1,11 +1,15 @@
 // Copyright (c) 2026 dexpace and Omar Aljarrah.
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 
+using Dexpace.Sdk.Core.Errors;
+
 namespace Dexpace.Sdk.Http.SystemNet;
 
 /// <summary>
 /// A pass-through wrapper over a connection's plaintext stream that stops <c>SocketsHttpHandler</c> re-sending a request whose
-/// connection ended before the server sent a single response byte (<c>TRANSPORT-2</c>; design §10 entry 33, P11-12). It is installed as
+/// connection ended before the server sent a single response byte (<c>TRANSPORT-2</c>; design §10 entry 33, P11-12), and
+/// honours <see cref="SyncReadCancellation"/> during synchronous HTTP/1.x body reads by aborting the wrapped transport
+/// stream (<c>NetworkStream</c> or <c>SslStream</c>) when cancelled (<c>TRANSPORT-7</c>, #148, #185). It is installed as
 /// the handler's <c>PlaintextStreamFilter</c> by <see cref="SystemNetHttpClient.CreatePrimaryHandler"/>.
 /// </summary>
 /// <remarks>
@@ -25,6 +29,13 @@ namespace Dexpace.Sdk.Http.SystemNet;
 /// stream unchanged, in order, and no byte is inspected, buffered or altered (the contrast with a filter that rewrote the response head,
 /// which §10 entry 32 declines). An idle connection that the server closes still reads 0, because no request was written after its last
 /// response byte; a zero-count read is a request to wait for data and says nothing about the end of the stream, so it is never judged.
+/// </para>
+/// <para>
+/// <b>Synchronous read cancellation (#148, #185).</b> When <see cref="DisposalAwareStream"/> enters a
+/// <see cref="SyncReadCancellation"/> scope on the calling thread, synchronous reads register <see cref="AbortInner"/>
+/// on that token around the inner stream read. Firing the token disposes the underlying <c>NetworkStream</c> or
+/// <c>SslStream</c> directly — never <c>HttpResponseMessage</c> — so <c>SocketsHttpHandler</c> never drains or pools
+/// the aborted connection (#181).
 /// </para>
 /// <para>
 /// <b>Reading the limit.</b> A response body that ends with the connection (no length, not chunked) reads 0 at its end; the state is clear
@@ -54,6 +65,7 @@ namespace Dexpace.Sdk.Http.SystemNet;
 internal sealed class FirstResponseByteStream(Stream inner) : Stream
 {
     private int _awaitingFirstByte;
+    private int _aborted;
     private int _disposed;
 
     public override bool CanRead => inner.CanRead;
@@ -70,9 +82,25 @@ internal sealed class FirstResponseByteStream(Stream inner) : Stream
         set => throw new NotSupportedException();
     }
 
-    public override int Read(byte[] buffer, int offset, int count) => Observe(inner.Read(buffer, offset, count), count);
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        var token = SyncReadCancellation.Current;
+        if (!token.CanBeCanceled)
+        {
+            return Observe(inner.Read(buffer, offset, count), count);
+        }
 
-    public override int Read(Span<byte> buffer) => Observe(inner.Read(buffer), buffer.Length);
+        ValidateBufferArguments(buffer, offset, count);
+        return ReadCancellable(buffer.AsSpan(offset, count), token);
+    }
+
+    public override int Read(Span<byte> buffer)
+    {
+        var token = SyncReadCancellation.Current;
+        return token.CanBeCanceled
+            ? ReadCancellable(buffer, token)
+            : Observe(inner.Read(buffer), buffer.Length);
+    }
 
     public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
         Observe(await inner.ReadAsync(buffer.AsMemory(offset, count), cancellationToken).ConfigureAwait(false), count);
@@ -134,6 +162,61 @@ internal sealed class FirstResponseByteStream(Stream inner) : Stream
         }
 
         base.Dispose(disposing);
+    }
+
+    /// <summary>
+    /// Aborts the underlying plaintext or TLS stream once so a blocked synchronous read unblocks immediately without
+    /// ever disposing <see cref="HttpResponseMessage"/> from another thread (#148, #181).
+    /// </summary>
+    internal void AbortInner()
+    {
+        if (Interlocked.Exchange(ref _aborted, 1) != 0)
+        {
+            return;
+        }
+
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            try
+            {
+                inner.Dispose();
+            }
+            catch (Exception ex) when (!ExceptionFacts.IsFatal(ex))
+            {
+                // A disposal error while aborting must not escape CancellationTokenSource.Cancel().
+            }
+        }
+    }
+
+    private int ReadCancellable(Span<byte> buffer, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var requested = buffer.Length;
+        int read;
+        try
+        {
+            var registration = token.Register(static state => ((FirstResponseByteStream)state!).AbortInner(), this);
+            try
+            {
+                read = inner.Read(buffer);
+            }
+            finally
+            {
+                // Dispose waits for any racing AbortInner callback to complete before we inspect _aborted or return.
+                registration.Dispose();
+            }
+        }
+        catch (Exception ex) when (!ExceptionFacts.IsFatal(ex) && token.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The synchronous read was cancelled.", ex, token);
+        }
+
+        if (token.IsCancellationRequested || Volatile.Read(ref _aborted) != 0)
+        {
+            throw new OperationCanceledException(token);
+        }
+
+        return Observe(read, requested);
     }
 
     // A write of at least a byte is a request on its way (or the rest of its body): nothing has been read of the answer yet.
