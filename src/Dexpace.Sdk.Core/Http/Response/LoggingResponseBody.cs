@@ -280,8 +280,7 @@ internal sealed class LoggingResponseBody : ResponseBody
         using var chunk = PooledChunk.Rent(StreamCopy.ChunkSize);
         while (true)
         {
-            token.ThrowIfCancellationRequested();
-            var read = stream.Read(chunk.Array, 0, NextReadSize());
+            var read = StreamCopy.ReadChunk(stream, chunk.Array, NextReadSize(), token);
             if (read == 0)
             {
                 MarkFits();

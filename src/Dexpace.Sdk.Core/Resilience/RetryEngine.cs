@@ -286,9 +286,9 @@ internal sealed class RetryEngine(TimeProvider timeProvider, Func<double> random
     }
 
     // RETRY-35, P6a-21: the hint has been read; now the response is released. An error response is drained (at most 1 MiB,
-    // the original disposed) into the HttpResponseException that becomes the trail entry; any other status is disposed and
-    // leaves no entry (XCUT-8 forbids a successful exception). A failure is its own entry.
-    private static async ValueTask<Exception?> ReleaseAsync(RetryCall call, Outcome outcome)
+    // bounded in time by ErrorBodyBuffer, the original disposed) into the HttpResponseException that becomes the trail entry;
+    // any other status is disposed and leaves no entry (XCUT-8 forbids a successful exception). A failure is its own entry.
+    private async ValueTask<Exception?> ReleaseAsync(RetryCall call, Outcome outcome)
     {
         if (outcome is Outcome.Failure failure)
         {
@@ -305,14 +305,14 @@ internal sealed class RetryEngine(TimeProvider timeProvider, Func<double> random
         try
         {
             // The buffered copy is owned by the exception that carries it (it is a replayable in-memory body).
-#pragma warning disable CA2000
+#pragma warning disable CA2000 // Ownership transfers to ErrorMapping.ToException(buffered).
             var buffered = call.Async
-                ? await ErrorBodyBuffer.CaptureAsync(response, call.Token, call.Run.Logger).ConfigureAwait(false)
-                : ErrorBodyBuffer.Capture(response, call.Token, call.Run.Logger);
+                ? await ErrorBodyBuffer.CaptureAsync(response, call.Token, call.Run.Logger, timeProvider).ConfigureAwait(false)
+                : ErrorBodyBuffer.Capture(response, call.Token, call.Run.Logger, timeProvider);
 #pragma warning restore CA2000
             return ErrorMapping.ToException(buffered);
         }
-        catch (Exception ex) when (!ExceptionFacts.IsFatal(ex))
+        catch (Exception ex) when (!ExceptionFacts.IsFatal(ex) && !(ex is OperationCanceledException && call.Token.IsCancellationRequested))
         {
             // The drain failed: the original is already disposed (fact 12), and the failure is the entry.
             return ex;

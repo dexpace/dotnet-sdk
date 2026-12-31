@@ -196,10 +196,10 @@ public sealed class RecoveryDispatcher
         try
         {
             // The buffered copy is owned by the exception that carries it (a replayable in-memory body).
-#pragma warning disable CA2000
+#pragma warning disable CA2000 // Ownership transfers to ErrorMapping.ToException(buffered).
             var buffered = async
-                ? await ErrorBodyBuffer.CaptureAsync(success.Response, cancellationToken).ConfigureAwait(false)
-                : ErrorBodyBuffer.Capture(success.Response, cancellationToken);
+                ? await ErrorBodyBuffer.CaptureAsync(success.Response, cancellationToken, timeProvider: retry.Clock).ConfigureAwait(false)
+                : ErrorBodyBuffer.Capture(success.Response, cancellationToken, timeProvider: retry.Clock);
 #pragma warning restore CA2000
             return new Outcome.Failure(ErrorMapping.ToException(buffered));
         }

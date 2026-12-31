@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 
 using System.Globalization;
+using Dexpace.Sdk.Core.Http.Response;
 
 namespace Dexpace.Sdk.Conformance.Tests.RawSocket;
 
@@ -10,7 +11,7 @@ namespace Dexpace.Sdk.Conformance.Tests.RawSocket;
 /// (RFC 9112 section 6.3). It owns the exchange: disposing it closes the socket, which is what releases the connection. A
 /// connection that closes before a declared length or a chunk is complete is an <see cref="IOException"/>.
 /// </summary>
-internal sealed class FramedBodyStream : Stream
+internal sealed class FramedBodyStream : Stream, ICancellableReadStream
 {
     private readonly RawSocketReader _reader;
     private readonly RawSocketExchange _exchange;
@@ -83,10 +84,19 @@ internal sealed class FramedBodyStream : Stream
 
     public override int Read(byte[] buffer, int offset, int count) => ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
 
-    public override int Read(Span<byte> buffer)
+    public override int Read(Span<byte> buffer) => Read(buffer, CancellationToken.None);
+
+    public int Read(Span<byte> buffer, CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) == 1, this);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_done || buffer.IsEmpty)
+        {
+            return 0;
+        }
+
         var rented = new byte[buffer.Length];
-        var read = ReadAsync(rented).AsTask().GetAwaiter().GetResult();
+        var read = ReadAsync(rented, cancellationToken).AsTask().GetAwaiter().GetResult();
         rented.AsSpan(0, read).CopyTo(buffer);
         return read;
     }

@@ -33,7 +33,7 @@ internal static class BodyMaterializer
         if (!StreamCopy.DrainUpTo(source, writer, limit, cancellationToken))
         {
             var probe = new byte[1];
-            if (source.Read(probe, 0, 1) != 0)
+            if (StreamCopy.ReadChunk(source, probe, 1, cancellationToken) != 0)
             {
                 throw TooLarge(limit, declaredLength);
             }

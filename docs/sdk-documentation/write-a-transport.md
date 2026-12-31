@@ -144,10 +144,7 @@ origin's `401`, and is never logged.
 cookies the caller placed on the request. Storing `Set-Cookie` responses leaks one caller's session onto another caller's request. The reference transport turns `UseCookies` off on the handler it builds and
 refuses a passed-in primary handler with `UseCookies = true` unless the caller opts in explicitly with `SystemNetHttpClientOptions.AllowCookies = true`.
 
-**15. End a read cleanly; never return an active connection to the pool** (`TRANSPORT-25`, `TRANSPORT-7`). Disposing a response while another thread or task is reading its body must abort or close the
-connection rather than draining the remaining bytes and returning the connection to a pool while the abandoned reader is still attached — otherwise the next caller on the same transport can lose its
-response to that earlier reader, and a blocking reader on a chunked stream can stall for the runtime's drain timeout. Cancel asynchronous reads linked to the response body before disposing the native
-response underneath them, and disable drain-on-dispose on the native handler (`MaxResponseDrainSize = 0` on `SocketsHttpHandler`).
+**15. End a read cleanly; never return an active connection to the pool** (`TRANSPORT-25`, `TRANSPORT-7`). Cancelling a blocked body read must end the read promptly with an `OperationCanceledException` carrying the caller's token and leave the transport usable for subsequent requests. On the asynchronous face, pass the read's `CancellationToken` through to the underlying stream; on the synchronous face, implement `ICancellableReadStream` on the returned body stream so Core's synchronous readers (`ReadAsBytes`, `ReadAsString`, `ReadValue<T>`, and the bounded error-body capture) can cancel a blocked read without ever disposing a pooled native response from another thread. Disposing a response while another thread or task is reading its body must abort or close the connection rather than draining the remaining bytes and returning the connection to a pool while the abandoned reader is still attached — otherwise the next caller on the same transport can lose its response to that earlier reader, and a blocking reader on a chunked stream can stall for the runtime's drain timeout. Cancel asynchronous reads linked to the response body before disposing the native response underneath them, and disable drain-on-dispose on the native handler (`MaxResponseDrainSize = 0` on `SocketsHttpHandler`).
 
 ## Prove it
 
@@ -200,7 +197,7 @@ internal sealed class CountingTransport(IAsyncHttpClient inner) : IAsyncHttpClie
 }
 ```
 
-Run as written, the report is green with 39 passed, the one waiver used and 32 results `NotExercised`: the blocking face, which the subject does not supply, and the five hooks below. That is
+Run as written, the report is green with 40 passed, the one waiver used and 32 results `NotExercised`: the blocking face, which the subject does not supply, and the five hooks below. That is
 the difference between a green report and a complete proof, and it is why a driver pins the list it leaves unexercised.
 
 In a test project the same call is one xUnit theory over `TransportSuite.Assertions`, one case per (assertion, face): the repository's own driver is `SystemNetConformanceTests` in
@@ -226,12 +223,12 @@ The pieces below are `internal` to `Dexpace.Sdk.Http.SystemNet`; they are not a 
 | `SendFailures.cs` | 5: the one classification table of a native failure, state first |
 | `CallDeadline.cs` | 7: the per-call deadline over a `TimeProvider`, linked with the caller's token |
 | `ResendCapture.cs`, `CapturingStream.cs` | 2: the bounded capture and replay of a single-use body |
-| `HttpResponseMessageBody.cs`, `DisposalAwareStream.cs` | 9 and 15: the lazy body, cancelling in-flight asynchronous reads before release on close |
+| `HttpResponseMessageBody.cs`, `DisposalAwareStream.cs`, `SyncReadCancellation.cs` | 9 and 15: the lazy body, `ICancellableReadStream` for synchronous HTTP/1.x and HTTP/2+ reads, and cancelling in-flight asynchronous reads before release on close |
 | `HandlerChain.cs` | 1 and 14: the check that a caller's handler chain does not follow redirects or keep a shared cookie jar (unless opted in), without changing it |
 | `NativeDisposal.cs` | 9: disposing a native response on a path where a failure is already in flight, attaching a dispose failure to the primary and never replacing it |
 | `SystemNetHttpClient.cs` | 10 and 15: the four constructors, who owns what, and `CreatePrimaryHandler` (`MaxResponseDrainSize = 0`) |
 | `ProxyOptionsWebProxy.cs`, `ProxyWarnings.cs` | 13: the proxy over `ProxyOptions`, and the construction-time warnings |
-| `FirstResponseByteStream.cs` | 2: the `PlaintextStreamFilter` that ends the native re-send |
+| `FirstResponseByteStream.cs` | 2 and 15: the `PlaintextStreamFilter` that ends the native re-send and aborts blocked HTTP/1.x synchronous reads when cancelled |
 
 ## Package it
 

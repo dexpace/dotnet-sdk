@@ -37,6 +37,7 @@ public sealed partial class AssertionCatalogueTests
         ("transport-6.sub-resolution-timeout", S, s_both),
         ("transport-7.cancel-releases-exchange", M, s_async),
         ("transport-7.attempt-timeout-aborts", M, s_async),
+        ("transport-7.body-read-cancel", M, s_async),
         ("transport-8.internal-cancel-is-terminal", M, s_async),
         ("transport-9.settle-race-releases", M, s_async),
         ("transport-10.content-type-authoritative", M, s_both),
@@ -81,9 +82,9 @@ public sealed partial class AssertionCatalogueTests
     private static IReadOnlyList<ConformanceAssertion> All => TransportSuite.Assertions;
 
     [Fact]
-    public void The_catalogue_is_the_45_named_assertions_in_the_design_order()
+    public void The_catalogue_is_the_46_named_assertions_in_the_design_order()
     {
-        Assert.Equal(45, All.Count);
+        Assert.Equal(46, All.Count);
         Assert.Equal(s_expected.Select(e => e.Name), All.Select(a => a.Name));
         Assert.Equal(All.Count, All.Select(a => a.Name).Distinct(StringComparer.Ordinal).Count());
     }

@@ -1,1 +1,3 @@
 #nullable enable
+Dexpace.Sdk.Core.Http.Response.ICancellableReadStream
+Dexpace.Sdk.Core.Http.Response.ICancellableReadStream.Read(System.Span<byte> buffer, System.Threading.CancellationToken cancellationToken) -> int

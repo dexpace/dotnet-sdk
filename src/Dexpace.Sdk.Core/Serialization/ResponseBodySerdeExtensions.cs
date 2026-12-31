@@ -69,7 +69,7 @@ public static class ResponseBodySerdeExtensions
     /// <typeparam name="T">The target type. Not constrained to non-nullable: <c>int?</c> is a legitimate target.</typeparam>
     /// <param name="body">The response body (read once, and disposed).</param>
     /// <param name="serde">The serializer.</param>
-    /// <param name="cancellationToken">A token passed to <see cref="ResponseBody.OpenRead"/>; the synchronous stream decode takes none.</param>
+    /// <param name="cancellationToken">A token passed to <see cref="ResponseBody.OpenRead"/> and honoured on blocked synchronous reads when the stream implements <see cref="ICancellableReadStream"/>.</param>
     /// <returns>The deserialized value; never <see langword="null"/> for a reference type.</returns>
     /// <remarks>
     /// Over a transport's response body that does not override <see cref="ResponseBody.OpenRead"/> this throws
@@ -95,7 +95,7 @@ public static class ResponseBodySerdeExtensions
     /// <typeparam name="T">The target type.</typeparam>
     /// <param name="body">The response body (read once, and disposed).</param>
     /// <param name="serde">The serializer.</param>
-    /// <param name="cancellationToken">A token passed to <see cref="ResponseBody.OpenRead"/>; the synchronous stream decode takes none.</param>
+    /// <param name="cancellationToken">A token passed to <see cref="ResponseBody.OpenRead"/> and honoured on blocked synchronous reads when the stream implements <see cref="ICancellableReadStream"/>.</param>
     /// <returns>The deserialized value, or <see langword="null"/> when the body is the JSON literal <c>null</c>.</returns>
     /// <exception cref="ArgumentNullException"><paramref name="body"/> or <paramref name="serde"/> is <see langword="null"/>; the body is then not disposed.</exception>
     /// <exception cref="Errors.StreamClosedException">The body was disposed, which includes a body an earlier typed read already consumed.</exception>
@@ -151,7 +151,12 @@ public static class ResponseBodySerdeExtensions
             }
 
             var stream = body.OpenRead(cancellationToken);
-            using var peeked = SerdeValues.PeekFirstByte(stream) ?? throw SerdeValues.NoBody<T>();
+#pragma warning disable CA2000 // Ownership transfers to PeekFirstByte, which disposes readable (and stream) on every path.
+            var readable = stream is ICancellableReadStream && cancellationToken.CanBeCanceled
+                ? new CancellableReadAdapterStream(stream, cancellationToken)
+                : stream;
+#pragma warning restore CA2000
+            using var peeked = SerdeValues.PeekFirstByte(readable) ?? throw SerdeValues.NoBody<T>();
             var value = serde.Deserialize<T>(peeked);
             return admitNull ? value : SerdeValues.RequireNonNull(value);
         }
@@ -163,6 +168,91 @@ public static class ResponseBodySerdeExtensions
         finally
         {
             Disposal.DisposeQuietly(body, primary);
+        }
+    }
+
+    // Adapts an ICancellableReadStream so synchronous codecs (which only call Stream.Read) still honour cancellationToken (#148).
+    private sealed class CancellableReadAdapterStream(Stream inner, CancellationToken token) : Stream
+    {
+        private readonly ICancellableReadStream _cancellable = (ICancellableReadStream)inner;
+        private int _disposed;
+
+        public override bool CanRead => inner.CanRead;
+
+        public override bool CanSeek => inner.CanSeek;
+
+        public override bool CanWrite => inner.CanWrite;
+
+        public override long Length => inner.Length;
+
+        public override long Position
+        {
+            get => inner.Position;
+            set => inner.Position = value;
+        }
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            ValidateBufferArguments(buffer, offset, count);
+            return Read(buffer.AsSpan(offset, count));
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            token.ThrowIfCancellationRequested();
+            if (buffer.IsEmpty)
+            {
+                return 0;
+            }
+
+            try
+            {
+                return _cancellable.Read(buffer, token);
+            }
+            catch (IOException ex) when (token.IsCancellationRequested)
+            {
+                throw new OperationCanceledException("The synchronous read was cancelled.", ex, token);
+            }
+        }
+
+        public override int ReadByte()
+        {
+            Span<byte> one = stackalloc byte[1];
+            return Read(one) == 0 ? -1 : one[0];
+        }
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            inner.ReadAsync(buffer, cancellationToken);
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            inner.ReadAsync(buffer, offset, count, cancellationToken);
+
+        public override void Flush() => inner.Flush();
+
+        public override long Seek(long offset, SeekOrigin origin) => inner.Seek(offset, origin);
+
+        public override void SetLength(long value) => inner.SetLength(value);
+
+        public override void Write(byte[] buffer, int offset, int count) => inner.Write(buffer, offset, count);
+
+        public override async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                await inner.DisposeAsync().ConfigureAwait(false);
+            }
+
+            await base.DisposeAsync().ConfigureAwait(false);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
+            {
+                inner.Dispose();
+            }
+
+            base.Dispose(disposing);
         }
     }
 }

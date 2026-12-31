@@ -6,7 +6,7 @@ using Xunit;
 
 namespace Dexpace.Sdk.Conformance.Tests.Controls;
 
-/// <summary>Negative controls for <c>transport-3</c>, <c>transport-7</c> (both), <c>transport-16</c> and <c>async-20</c> (plan 2.6).</summary>
+/// <summary>Negative controls for <c>transport-3</c>, <c>transport-7</c> (all three), <c>transport-16</c> and <c>async-20</c> (plan 2.6).</summary>
 [Trait("Category", "Integration")]
 public sealed class CancellationControlTests
 {
@@ -23,6 +23,7 @@ public sealed class CancellationControlTests
         ControlRow.Over("transport-7.attempt-timeout-aborts", TransportFace.Async, "ignores the attempt token", () => BrokenTransports.IgnoringCancellation(reportCancellation: false)),
         ControlRow.Over("transport-7.attempt-timeout-aborts", TransportFace.Async, "reports the attempt token as an unrelated SDK failure", BrokenTransports.CancellationAsUnrelatedSdkFailure),
         ControlRow.Over("transport-7.attempt-timeout-aborts", TransportFace.Async, "reports the attempt token as a raw IOException wrapping a timeout", BrokenTransports.CancellationAsRawIOException),
+        ControlRow.Over("transport-7.body-read-cancel", TransportFace.Async, "ignores the cancellation token during a blocked body read", BrokenTransports.IgnoringBodyReadCancellation),
         ControlRow.Over("transport-16.close-idempotent-nonblocking", TransportFace.Async, "throws on the second disposal", () => new BrokenTransports.ThrowsOnSecondDispose()),
         ControlRow.Over("transport-16.close-idempotent-nonblocking", TransportFace.Async, "disposal waits for the call in flight", () => new BrokenTransports.DisposeWaitsForInFlight()),
         ControlRow.Over("async-20.late-cancel-leaves-response-open", TransportFace.Async, "disposes the response on a late cancel", BrokenTransports.DisposesResponseOnLateCancel),

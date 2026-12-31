@@ -2,6 +2,7 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 
 using Dexpace.Sdk.Core.Errors;
+using Dexpace.Sdk.Core.Http.Response;
 
 namespace Dexpace.Sdk.Http.SystemNet;
 
@@ -10,7 +11,10 @@ namespace Dexpace.Sdk.Http.SystemNet;
 /// body's stream does: once disposed, a read throws <see cref="ObjectDisposedException"/> and <see cref="CanRead"/> is
 /// <see langword="false"/> (BODY-14, HTTP-41; design section 10 entry 6). When supplied with <paramref name="onDisposing"/>,
 /// asynchronous reads observe that token as well so disposing the owning response body cancels an active read before the
-/// underlying <see cref="HttpResponseMessage"/> is disposed (<c>TRANSPORT-25</c>, <c>TRANSPORT-7</c>, #181).
+/// underlying <see cref="HttpResponseMessage"/> is disposed (<c>TRANSPORT-25</c>, <c>TRANSPORT-7</c>, #181). Also
+/// implements <see cref="ICancellableReadStream"/> so synchronous reads honour cancellation over HTTP/1.x (via
+/// <see cref="SyncReadCancellation"/> into <see cref="FirstResponseByteStream"/>) and HTTP/2+ (via disposing the
+/// per-stream content stream to send <c>RST_STREAM</c>) (#148, #185).
 /// </summary>
 /// <remarks>
 /// The stream <c>SocketsHttpHandler</c> hands out for a response returns 0 from a read after it was disposed, which is a
@@ -20,10 +24,20 @@ namespace Dexpace.Sdk.Http.SystemNet;
 /// bulk copies, so the inner stream's own fast paths are kept, and it adds one volatile read per call.
 /// </remarks>
 /// <param name="inner">The content stream; disposed with this one.</param>
+/// <param name="isHttp2OrHigher"><see langword="true"/> when the response protocol is HTTP/2 or higher.</param>
 /// <param name="onDisposing">Optional token cancelled when the owning body is disposed.</param>
-internal sealed class DisposalAwareStream(Stream inner, CancellationToken onDisposing = default) : Stream
+internal sealed class DisposalAwareStream(
+    Stream inner,
+    bool isHttp2OrHigher,
+    CancellationToken onDisposing = default) : Stream, ICancellableReadStream
 {
     private int _disposed;
+    private TokenBox? _openToken;
+
+    internal DisposalAwareStream(Stream inner, CancellationToken onDisposing = default)
+        : this(inner, isHttp2OrHigher: false, onDisposing)
+    {
+    }
 
     public override bool CanRead => IsLive && inner.CanRead;
 
@@ -57,21 +71,71 @@ internal sealed class DisposalAwareStream(Stream inner, CancellationToken onDisp
 
     private bool IsLive => Volatile.Read(ref _disposed) == 0;
 
+    /// <summary>
+    /// Binds an open-time <see cref="CancellationToken"/> supplied to <see cref="ResponseBody.OpenRead(CancellationToken)"/>
+    /// so plain <see cref="Stream.Read(Span{byte})"/> / <see cref="Stream.Read(byte[], int, int)"/> calls (including
+    /// <c>ServerSentEventStream.AsEnumerable()</c>) also honour it when no outer <see cref="SyncReadCancellation"/> scope
+    /// is active.
+    /// </summary>
+    internal void BindOpenToken(CancellationToken cancellationToken)
+    {
+        if (cancellationToken.CanBeCanceled)
+        {
+            Volatile.Write(ref _openToken, new TokenBox(cancellationToken));
+        }
+    }
+
+    public int Read(Span<byte> buffer, CancellationToken cancellationToken)
+    {
+        ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (buffer.IsEmpty)
+        {
+            return 0;
+        }
+
+        if (!cancellationToken.CanBeCanceled)
+        {
+            return inner.Read(buffer);
+        }
+
+        return isHttp2OrHigher
+            ? ReadHttp2Cancellable(buffer, cancellationToken)
+            : ReadHttp1Cancellable(buffer, cancellationToken);
+    }
+
     public override int Read(byte[] buffer, int offset, int count)
     {
         ThrowIfDisposed();
+        if (!SyncReadCancellation.Current.CanBeCanceled && Volatile.Read(ref _openToken) is { Token.CanBeCanceled: true } box)
+        {
+            ValidateBufferArguments(buffer, offset, count);
+            return Read(buffer.AsSpan(offset, count), box.Token);
+        }
+
         return inner.Read(buffer, offset, count);
     }
 
     public override int Read(Span<byte> buffer)
     {
         ThrowIfDisposed();
+        if (!SyncReadCancellation.Current.CanBeCanceled && Volatile.Read(ref _openToken) is { Token.CanBeCanceled: true } box)
+        {
+            return Read(buffer, box.Token);
+        }
+
         return inner.Read(buffer);
     }
 
     public override int ReadByte()
     {
         ThrowIfDisposed();
+        if (!SyncReadCancellation.Current.CanBeCanceled && Volatile.Read(ref _openToken) is { Token.CanBeCanceled: true } box)
+        {
+            Span<byte> one = stackalloc byte[1];
+            return Read(one, box.Token) == 0 ? -1 : one[0];
+        }
+
         return inner.ReadByte();
     }
 
@@ -226,5 +290,68 @@ internal sealed class DisposalAwareStream(Stream inner, CancellationToken onDisp
         return cancelled;
     }
 
+    private int ReadHttp1Cancellable(Span<byte> buffer, CancellationToken cancellationToken)
+    {
+        // Never dispose inner or _message on HTTP/1.x here: over a borrowed client or caller handler without
+        // FirstResponseByteStream that would reintroduce drain-on-dispose connection corruption (#181).
+        using var scope = SyncReadCancellation.Enter(cancellationToken);
+        try
+        {
+            return inner.Read(buffer);
+        }
+        catch (Exception ex) when (!ExceptionFacts.IsFatal(ex) && cancellationToken.IsCancellationRequested)
+        {
+            if (ex is OperationCanceledException oce && oce.CancellationToken == cancellationToken)
+            {
+                throw;
+            }
+
+            throw new OperationCanceledException("The synchronous read was cancelled.", ex, cancellationToken);
+        }
+    }
+
+    private int ReadHttp2Cancellable(Span<byte> buffer, CancellationToken cancellationToken)
+    {
+        // On HTTP/2+, disposing the per-stream content stream sends RST_STREAM, unblocks immediately, and keeps the
+        // multiplexed connection reusable.
+        int read;
+        try
+        {
+            var registration = cancellationToken.Register(static state => DisposeStreamQuietly((Stream)state!), inner);
+            try
+            {
+                read = inner.Read(buffer);
+            }
+            finally
+            {
+                registration.Dispose();
+            }
+        }
+        catch (Exception ex) when (!ExceptionFacts.IsFatal(ex) && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The synchronous read was cancelled.", ex, cancellationToken);
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return read;
+    }
+
+    private static void DisposeStreamQuietly(Stream stream)
+    {
+        try
+        {
+            stream.Dispose();
+        }
+        catch (Exception ex) when (!ExceptionFacts.IsFatal(ex))
+        {
+            // A disposal failure while cancelling must not escape CancellationTokenSource.Cancel().
+        }
+    }
+
     private void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(!IsLive, this);
+
+    private sealed class TokenBox(CancellationToken token)
+    {
+        internal CancellationToken Token { get; } = token;
+    }
 }

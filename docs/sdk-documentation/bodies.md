@@ -152,6 +152,18 @@ disposed (`BODY-33`).
 `ReadAsBytesAsync`, `ReadAsStringAsync` and their sync twins dispose the **body**, not only the stream, when they finish,
 on success and on failure (`BODY-16`). Do not read a body again after one of them.
 
+### Cancelling a blocked synchronous read (`TRANSPORT-7`, #148)
+
+`Stream.Read(Span<byte>)` takes no `CancellationToken`, so `Dexpace.Sdk.Core.Http.Response` defines the optional transport
+capability interface `ICancellableReadStream` (`int Read(Span<byte> buffer, CancellationToken cancellationToken)`). Every
+synchronous body reader in core (`ReadAsBytes`, `ReadAsString`, `ReadValue<T>`, `ReadValueOrDefault<T>`, the response-logging
+drain, and the bounded error-body capture) checks whether the opened stream implements `ICancellableReadStream` and forwards
+the caller's token into the blocking read itself. Over `SystemNetHttpClient` (owned or built on `CreatePrimaryHandler`) and
+the DI named client, a cancelled token ends a blocked synchronous read promptly with `OperationCanceledException` carrying
+the caller's token — over plain HTTP/1.1, TLS HTTP/1.1 (including mid-record stalls), and HTTP/2 (`RST_STREAM`) — and leaves
+the transport usable for subsequent requests. The error-body capture (`BODY-30`, `#185`) also enforces a 5-second absolute
+drain time limit across both faces so a stalled or trickling 4xx/5xx body cannot hold calling threads indefinitely.
+
 ### The byte-order mark
 
 `ReadAsStringAsync` and `ReadAsString` decode through one routine that resolves the encoding (the declared `charset`, else

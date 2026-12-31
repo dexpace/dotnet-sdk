@@ -15,7 +15,7 @@ namespace Dexpace.Sdk.Core.Http.Response;
 /// both route to the wrapper's shared close-once guard, so the delegate is released at most once however it is reached
 /// (BODY-27). The prefix array is the wrapper's captured buffer and is only ever read. Not seekable.
 /// </remarks>
-internal sealed class PrefixedReadStream : Stream
+internal sealed class PrefixedReadStream : Stream, ICancellableReadStream
 {
     private readonly byte[] _prefix;
     private readonly int _prefixLength;
@@ -60,9 +60,14 @@ internal sealed class PrefixedReadStream : Stream
 
     public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
 
-    public override int Read(Span<byte> buffer)
+    public override int Read(Span<byte> buffer) => ReadCore(buffer, CancellationToken.None);
+
+    public int Read(Span<byte> buffer, CancellationToken cancellationToken) => ReadCore(buffer, cancellationToken);
+
+    private int ReadCore(Span<byte> buffer, CancellationToken cancellationToken)
     {
         ThrowIfDisposed();
+        cancellationToken.ThrowIfCancellationRequested();
         if (buffer.IsEmpty)
         {
             return 0;
@@ -75,7 +80,9 @@ internal sealed class PrefixedReadStream : Stream
         }
 
         Debug.Assert(buffer.Length > 0, "BODY-25: never issue a zero-count read to the tail.");
-        var read = _tail.Read(buffer);
+        var read = _tail is ICancellableReadStream cancellable && cancellationToken.CanBeCanceled
+            ? cancellable.Read(buffer, cancellationToken)
+            : _tail.Read(buffer);
         if (read == 0)
         {
             _ended = true;

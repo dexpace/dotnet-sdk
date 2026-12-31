@@ -115,6 +115,23 @@ The first publish itself is held on the lead's actions (nuget.org organisation a
   avoid racing `_closing.Dispose()`. Added conformance assertion `transport-25.dispose-during-read-safe` (`Dexpace.Sdk.Conformance`, 45 transport
   assertions total) with negative controls, permanent wire tests (`DisposeDuringReadSecurityTests`, `SseDisposeWireTests`), Rule 15 in
   `docs/sdk-documentation/write-a-transport.md`, and borrowed-handler drain documentation in `transport.md`, `sse.md` and `dependency-injection.md`.
+- **Blocked synchronous body reads cancel promptly across HTTP/1.1, TLS and HTTP/2, and error-body draining has a 5-second absolute limit**
+  (#148, #185; `TRANSPORT-7`, `BODY-30`, `RECOV-16`). Added the public transport capability interface `ICancellableReadStream` in
+  `Dexpace.Sdk.Core.Http.Response` and wired every synchronous body reader in core (`StreamCopy`, `BodyMaterializer`'s 1-byte overflow probe,
+  `ResponseBody.ReadAsBytes`/`ReadAsString`, `ResponseBodySerdeExtensions.ReadValue<T>`/`ReadValueOrDefault<T>`, `LoggingResponseBody`,
+  `PrefixedReadStream`, and `ErrorBodyBuffer`) to pass its `CancellationToken` into blocked synchronous reads. `Dexpace.Sdk.Http.SystemNet`'s
+  `DisposalAwareStream` implements `ICancellableReadStream`: over HTTP/1.x (plain TCP and TLS, including mid-record stalls), a thread-local
+  `SyncReadCancellation` scope directs `FirstResponseByteStream` to abort the underlying `NetworkStream`/`SslStream` without ever disposing
+  `HttpResponseMessage` from another thread (#181); over HTTP/2+, disposing the per-stream content stream sends `RST_STREAM` and keeps the
+  multiplexed connection reusable. `ErrorBodyBuffer` now enforces a fixed 5-second absolute drain timeout (`DefaultDrainTimeout`, injectable via
+  `TimeProvider` in tests) so stalled or trickling 4xx/5xx bodies cannot hold calling threads past configured timeouts: hitting the drain limit
+  keeps the bytes read so far, disposes the original response on the calling flow, and still reports `HttpResponseException`, while caller
+  cancellation or `OverallTimeout` ends the drain with `OperationCanceledException` carrying the caller's token. Added conformance assertion
+  `transport-7.body-read-cancel` (`Dexpace.Sdk.Conformance`, 46 transport assertions total) with negative control, deterministic `FakeTimeProvider`
+  unit/security tests (`ErrorBodyDrainSecurityTests`, `CancellableSyncReadTests`), wire tests across plain HTTP/1.1, TLS (between and mid-record),
+  HTTP/2 and DI named clients (`BodyReadCancellationWireTests`, `StalledErrorBodySecurityTests`, `NamedClientSyncReadCancelWireTests`), and
+  updated Rule 15 in `write-a-transport.md`, `transport.md` (explicit borrowed-`HttpClient` limits), `conformance.md`, `bodies.md`, `recovery.md`
+  and `docs/deviations.md`.
 
 ### Security
 
