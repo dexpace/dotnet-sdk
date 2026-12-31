@@ -13,9 +13,12 @@ using Xunit;
 
 namespace Dexpace.Sdk.Core.Tests.Execution;
 
-/// <summary>CTX-14, CTX-15, CTX-20: the correlation bundle.</summary>
+/// <summary>
+/// CTX-14, CTX-15, CTX-20: the correlation bundle. One test needs the process to have no <c>Dexpace.Sdk</c> listener, which a recorder in a
+/// parallel class would break, so the class runs alone (<c>NoDiagnosticListeners</c>).
+/// </summary>
 [Trait("Category", "Unit")]
-[Collection("Instrumentation")]
+[Collection("NoDiagnosticListeners")]
 public sealed class InstrumentationContextTests
 {
     private static readonly string[] s_blankNames = [null!, string.Empty, "  "];
