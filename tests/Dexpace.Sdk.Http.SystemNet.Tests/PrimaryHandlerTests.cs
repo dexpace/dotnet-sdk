@@ -26,9 +26,19 @@ public sealed class PrimaryHandlerTests
         Assert.False(handler.AllowAutoRedirect);
         Assert.False(handler.UseCookies);
         Assert.Equal(0, handler.MaxResponseDrainSize);
+        Assert.Equal(TimeSpan.FromMinutes(2), handler.PooledConnectionLifetime);
         Assert.False(handler.UseProxy);
         Assert.Null(handler.Proxy);
         Assert.Null(handler.Credentials);
+    }
+
+    [Fact]
+    public void CreatePrimaryHandler_defaults_PooledConnectionLifetime_to_two_minutes()
+    {
+        // #150: owned and factory-built handlers bound pooled connection lifetime for DNS rotation.
+        using var handler = (SocketsHttpHandler)SystemNetHttpClient.CreatePrimaryHandler(new SystemNetHttpClientOptions());
+
+        Assert.Equal(TimeSpan.FromMinutes(2), handler.PooledConnectionLifetime);
     }
 
     [Fact]

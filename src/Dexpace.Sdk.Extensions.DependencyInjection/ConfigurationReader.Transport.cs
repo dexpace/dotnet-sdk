@@ -10,7 +10,7 @@ internal static partial class ConfigurationReader
     private const string PooledLifetimeKey = "Transport:PooledConnectionLifetime";
 
     // Logger and TimeProvider come from the container, never from configuration (design: Transport:* keys).
-    private static (SystemNetHttpClientOptions Options, TimeSpan PooledConnectionLifetime) ReadTransport(ConfigSection section)
+    private static (SystemNetHttpClientOptions Options, TimeSpan? PooledConnectionLifetime) ReadTransport(ConfigSection section)
     {
         var binder = new RecordBinder<SystemNetHttpClientOptions>(section, new SystemNetHttpClientOptions());
         binder.OptionalDuration("Transport:Timeout", static (r, v) => r with { Timeout = v });
@@ -21,12 +21,13 @@ internal static partial class ConfigurationReader
         return (options, ReadPooledLifetime(section));
     }
 
-    // The primary handler's own setting (P9-13): a duration, or none for an infinite lifetime; the default is two minutes.
-    private static TimeSpan ReadPooledLifetime(ConfigSection section)
+    // The primary handler's own setting (P9-13, #150): a duration, none for an infinite lifetime, or null when omitted so
+    // NamedClient inherits CreatePrimaryHandler's two-minute default.
+    private static TimeSpan? ReadPooledLifetime(ConfigSection section)
     {
         if (!section.TryRead<TimeSpan?>(PooledLifetimeKey, ScalarGrammar.TryParseOptionalDuration, out var parsed))
         {
-            return ClientConfiguration.s_defaultPooledConnectionLifetime;
+            return null;
         }
 
         if (parsed is null)
@@ -37,7 +38,7 @@ internal static partial class ConfigurationReader
         if (parsed.Value <= TimeSpan.Zero)
         {
             section.Fail(PooledLifetimeKey, "must be greater than zero, or none for an infinite lifetime");
-            return ClientConfiguration.s_defaultPooledConnectionLifetime;
+            return null;
         }
 
         return parsed.Value;

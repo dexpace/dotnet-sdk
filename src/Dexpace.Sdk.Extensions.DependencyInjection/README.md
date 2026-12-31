@@ -31,7 +31,7 @@ public sealed class GitHubClient([FromKeyedServices("github")] HttpPipeline pipe
 ## The named client
 
 The transport is built over `IHttpClientFactory` with a redirect-off primary handler (`SystemNetHttpClient.CreatePrimaryHandler`), the factory's own loggers removed (the SDK's redacted `http.request`/`http.response` events are the
-one HTTP log stream), an infinite handler lifetime with `Transport:PooledConnectionLifetime` (default 2 minutes) doing the rotation, and a container-owned lease that releases the primary when the container is disposed. Dispose
+one HTTP log stream), an infinite handler lifetime with `Transport:PooledConnectionLifetime` (default 2 minutes, inherited from `CreatePrimaryHandler`) doing the rotation, and a container-owned lease that releases the primary when the container is disposed. Dispose
 the provider with `DisposeAsync`. `HttpClient.ConfigureHttpClient(...)` has no effect.
 
 ## Proxy

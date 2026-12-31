@@ -67,7 +67,7 @@ internal static partial class ConfigurationReader
     }
 
     private static ClientConfiguration Defaults(List<ConfigurationFailure> failures) =>
-        new(new DexpaceClientOptions(), new SystemNetHttpClientOptions(), ClientConfiguration.s_defaultPooledConnectionLifetime, null, failures);
+        new(new DexpaceClientOptions(), new SystemNetHttpClientOptions(), null, null, failures);
 
     // A key under the section that is not in the table fails naming the key in the configuration's own spelling (P9-9, R9, R10).
     private static void CheckUnknownKeys(IConfigurationSection section, List<ConfigurationFailure> failures)

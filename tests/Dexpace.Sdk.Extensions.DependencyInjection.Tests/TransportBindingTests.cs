@@ -48,6 +48,20 @@ public sealed class TransportBindingTests
     }
 
     [Fact]
+    public void PooledConnectionLifetime_omitted_leaves_override_unset_to_inherit_CreatePrimaryHandler_default()
+    {
+        var omitted = Config.Read();
+        var explicitDuration = Config.Read(("Transport:PooledConnectionLifetime", "10s"));
+        var explicitNone = Config.Read(("Transport:PooledConnectionLifetime", "none"));
+
+        Assert.Null(omitted.ConfiguredPooledConnectionLifetime);
+        using var primary = SystemNetHttpClient.CreatePrimaryHandler(new SystemNetHttpClientOptions());
+        Assert.Equal(primary.PooledConnectionLifetime, omitted.PooledConnectionLifetime);
+        Assert.Equal(TimeSpan.FromSeconds(10), explicitDuration.ConfiguredPooledConnectionLifetime);
+        Assert.Equal(Timeout.InfiniteTimeSpan, explicitNone.ConfiguredPooledConnectionLifetime);
+    }
+
+    [Fact]
     public void Logger_clock_and_allow_cookies_are_never_read_from_configuration()
     {
         Assert.Contains("unknown key", Assert.Single(Config.Failures(Config.Read(("Transport:Logger", "x")))), StringComparison.Ordinal);

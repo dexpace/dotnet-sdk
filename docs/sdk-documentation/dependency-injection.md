@@ -69,7 +69,7 @@ Keys are relative to the section, case-insensitive and `:`-separated (`Dexpace__
 | `Transport:Timeout` | `SystemNetHttpClientOptions.Timeout` | duration or `none` |
 | `Transport:HeaderDropLogging` | `.HeaderDropLogging` | `FirstPerName`, `Every` or `VerboseOnly`, by name |
 | `Transport:ResendBufferLimit` | `.ResendBufferLimit` | integer (64-bit) |
-| `Transport:PooledConnectionLifetime` | the primary handler | duration or `none`; default 2 minutes |
+| `Transport:PooledConnectionLifetime` | the primary handler | duration or `none`; default 2 minutes (inherited from `CreatePrimaryHandler`) |
 | `Transport:Proxy:Type`, `Host`, `Port`, `NonProxyHosts`, `UserName`, `Password`, `BypassAll` | `ProxyOptions` | name; string; integer; list; string; string; boolean |
 | `Auth:ApiKey:Key`, `HeaderName`, `Scheme` | `ApiKeyCredential` | strings |
 | `Auth:Basic:Username`, `Password`; `Auth:Digest:Username`, `Password` | `BasicCredential`, `DigestCredential` | strings |
@@ -119,11 +119,11 @@ attempt at the transport. Failing them only under DI would give one record two v
 Per client the package calls `AddHttpClient("Dexpace.<name>")` and builds the transport from `IHttpMessageHandlerFactory.CreateHandler`, with the handler constructor
 `new SystemNetHttpClient(chain, options)`:
 
-- the **primary** is `SystemNetHttpClient.CreatePrimaryHandler(options)`: `AllowAutoRedirect = false`, `UseCookies = options.AllowCookies` (`false` by default, so no shared cookie jar leaks `Set-Cookie` across callers), `MaxResponseDrainSize = 0` (so disposing a response while a read is active closes the connection promptly rather than draining and returning it to the pool or stalling a blocking reader for 2 s), direct unless a proxy was asked for, server credentials unset. The handler constructor walks the chain to the
+- the **primary** is `SystemNetHttpClient.CreatePrimaryHandler(options)`: `AllowAutoRedirect = false`, `UseCookies = options.AllowCookies` (`false` by default, so no shared cookie jar leaks `Set-Cookie` across callers), `MaxResponseDrainSize = 0` (so disposing a response while a read is active closes the connection promptly rather than draining and returning it to the pool or stalling a blocking reader for 2 s), `PooledConnectionLifetime = TimeSpan.FromMinutes(2)` (so pooled connections rotate across DNS changes), direct unless a proxy was asked for, server credentials unset. The handler constructor walks the chain to the
   primary and refuses one that follows redirects or (unless `AllowCookies = true` via `ConfigureTransport`) keeps a shared cookie jar, so a caller who substitutes a default `SocketsHttpHandler` through `builder.HttpClient.ConfigurePrimaryHttpMessageHandler` fails at first resolution naming `AllowAutoRedirect` (or `UseCookies` when redirects are off);
 - **`RemoveAllLoggers()`**: the factory's logging handlers write the request URI with its path verbatim at `Information`, beside the SDK's own redacted `http.request`/`http.response` events (`OBS-11` to `OBS-18`). The SDK's events
   are the one HTTP log stream; add the factory's back on `builder.HttpClient` if you want them;
-- **an infinite handler lifetime** with `Transport:PooledConnectionLifetime` (default 2 minutes): the transport is a singleton holding one chain for the process, so the factory's rotation could never reach it, and the pooled-connection
+- **an infinite handler lifetime** with `Transport:PooledConnectionLifetime` (default 2 minutes, inherited from `SystemNetHttpClient.CreatePrimaryHandler` unless configured to another duration or `none`): the transport is a singleton holding one chain for the process, so the factory's rotation could never reach it, and the pooled-connection
   lifetime does rotation's job (DNS) inside the one handler;
 - **a container-owned lease** releases the primary the package created when the container is disposed: the factory never releases a handler whose lifetime is infinite, so without the lease the pooled connections outlive the container
   (`transport-15.owned-released` failed until it existed). The caller's `DelegatingHandler`s are the factory's and are never touched (`XCUT-22`);

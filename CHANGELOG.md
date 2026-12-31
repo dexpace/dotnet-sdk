@@ -146,6 +146,15 @@ The first publish itself is held on the lead's actions (nuget.org organisation a
   **Breaking:** wrapping a borrowed `HttpClient` that carries `Authorization`, `Proxy-Authorization`, or `Cookie` in `DefaultRequestHeaders`
   now throws `ArgumentException` at construction (or `InvalidOperationException` if added after construction); remove those default headers
   and authenticate with an SDK auth policy instead.
+- **Owned and factory-built transports default `PooledConnectionLifetime` to two minutes so long-lived clients rotate connections across DNS changes** (#150).
+  `SystemNetHttpClient.CreatePrimaryHandler` now sets `SocketsHttpHandler.PooledConnectionLifetime = TimeSpan.FromMinutes(2)` instead of
+  leaving it at `Timeout.InfiniteTimeSpan`, so long-lived owned `SystemNetHttpClient` instances outside DI rotate pooled connections on the
+  same two-minute interval as DI named clients. `Dexpace.Sdk.Extensions.DependencyInjection` now inherits that default directly from
+  `CreatePrimaryHandler` when `Transport:PooledConnectionLifetime` is omitted instead of duplicating the constant, while still applying
+  explicit durations and `none` (`Timeout.InfiniteTimeSpan`). Added unit regression tests (`PrimaryHandlerTests`,
+  `SystemNetHttpClientOptionsTests`, `NamedClientTests`, `TransportBindingTests`), updated `docs/sdk-documentation/transport.md`,
+  `docs/sdk-documentation/dependency-injection.md`, package READMEs, and re-derived `SystemNetHttpClient.cs` line citations in
+  `docs/deviations.md`.
 
 ### Security
 

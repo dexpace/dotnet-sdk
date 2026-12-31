@@ -25,8 +25,11 @@ internal sealed class DexpaceClientState
     /// <summary>The transport options, without logger or clock; the container supplies those.</summary>
     internal SystemNetHttpClientOptions Transport { get; set; } = new();
 
-    /// <summary>The primary handler's pooled-connection lifetime; infinite for <c>none</c>.</summary>
-    internal TimeSpan PooledConnectionLifetime { get; set; } = ClientConfiguration.s_defaultPooledConnectionLifetime;
+    /// <summary>
+    /// The configured primary handler's pooled-connection lifetime override (<see cref="Timeout.InfiniteTimeSpan"/> for <c>none</c>),
+    /// or <see langword="null"/> to inherit <see cref="SystemNetHttpClient.CreatePrimaryHandler"/>'s default (#150).
+    /// </summary>
+    internal TimeSpan? PooledConnectionLifetime { get; set; }
 
     /// <summary>The credentials from <c>Auth:*</c> and the credential transforms, or <see langword="null"/> when there are none.</summary>
     internal AuthCredentials? Credentials { get; set; }

@@ -41,6 +41,7 @@ public sealed class NamedClientTests
         Assert.False(primary.AllowAutoRedirect);
         Assert.False(primary.UseCookies);
         Assert.Equal(0, primary.MaxResponseDrainSize);
+        Assert.Equal(TimeSpan.FromMinutes(2), primary.PooledConnectionLifetime);
         Assert.False(primary.UseProxy);
     }
 
