@@ -25,6 +25,7 @@ public sealed class PrimaryHandlerTests
 
         Assert.False(handler.AllowAutoRedirect);
         Assert.False(handler.UseCookies);
+        Assert.Equal(0, handler.MaxResponseDrainSize);
         Assert.False(handler.UseProxy);
         Assert.Null(handler.Proxy);
         Assert.Null(handler.Credentials);

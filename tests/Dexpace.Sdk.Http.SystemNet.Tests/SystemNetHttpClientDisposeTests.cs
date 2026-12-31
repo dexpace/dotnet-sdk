@@ -71,7 +71,8 @@ public sealed class SystemNetHttpClientDisposeTests
         var transport = new SystemNetHttpClient();
         using var barrier = new Barrier(Contenders);
 
-        await Task.WhenAll(Enumerable.Range(0, Contenders).Select(i => Task.Run(
+        // Dedicated threads: a pool-backed 16-party barrier starves a 4-core ThreadPool until hill-climbing grows it.
+        await Task.WhenAll(Enumerable.Range(0, Contenders).Select(i => Task.Factory.StartNew(
             async () =>
             {
                 barrier.SignalAndWait(TestContext.Current.CancellationToken);
@@ -84,7 +85,9 @@ public sealed class SystemNetHttpClientDisposeTests
                     await transport.DisposeAsync();
                 }
             },
-            TestContext.Current.CancellationToken)));
+            TestContext.Current.CancellationToken,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default).Unwrap()));
 
         Assert.Equal(1, transport.OwnedClientReleases);
     }

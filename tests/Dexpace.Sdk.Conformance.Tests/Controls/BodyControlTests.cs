@@ -7,7 +7,7 @@ using Xunit;
 
 namespace Dexpace.Sdk.Conformance.Tests.Controls;
 
-/// <summary>Negative controls for the body assertions of plan 2.7: <c>transport-25</c> (three) and <c>transport-26</c>.</summary>
+/// <summary>Negative controls for the body assertions of plan 2.7: <c>transport-25</c> (four) and <c>transport-26</c>.</summary>
 [Trait("Category", "Integration")]
 public sealed class BodyControlTests
 {
@@ -27,6 +27,8 @@ public sealed class BodyControlTests
                 response.Protocol,
                 response.Headers,
                 ResponseBody.FromStream(new BrokenTransports.LeakyStream(response.Body.OpenRead()), null, response.Body.ContentLength)))),
+        ControlRow.Over("transport-25.dispose-during-read-safe", TransportFace.Async, "reuses the connection after dispose mid-read and leaks the next response", BrokenTransports.ReusesStreamAfterDisposeDuringRead),
+        ControlRow.Over("transport-25.dispose-during-read-safe", TransportFace.Blocking, "reuses the connection after dispose mid-read and leaks the next response", BrokenTransports.ReusesStreamAfterDisposeDuringRead),
         ControlRow.Over("transport-26.bodyless-methods", TransportFace.Async, "gives a body-less POST a body", BrokenTransports.SendsBodyForBodyless),
         ControlRow.Over("transport-26.bodyless-methods", TransportFace.Blocking, "gives a body-less POST a body", BrokenTransports.SendsBodyForBodyless),
     ];

@@ -40,6 +40,7 @@ public sealed class NamedClientTests
         var primary = Assert.IsType<SocketsHttpHandler>(spy.Primary);
         Assert.False(primary.AllowAutoRedirect);
         Assert.False(primary.UseCookies);
+        Assert.Equal(0, primary.MaxResponseDrainSize);
         Assert.False(primary.UseProxy);
     }
 

@@ -193,7 +193,7 @@ anything unexpected the server saw; a peer that closes or resets a connection mi
 
 ## The assertion catalogue
 
-Forty-four assertions, with stable names (renaming one breaks a consumer's waiver list, so the names are frozen at the first
+Forty-five assertions, with stable names (renaming one breaks a consumer's waiver list, so the names are frozen at the first
 `PublicAPI.Shipped.txt`). `Level` is the strength of the clause the assertion checks, which is not always the level of its ID:
 `TRANSPORT-11` is a MUST for its framing clause and a SHOULD for its logging clause, and each has its own assertion.
 
@@ -233,6 +233,7 @@ Forty-four assertions, with stable names (renaming one breaks a consumer's waive
 | `transport-25.lazy-body` | TRANSPORT-25, SEAM-11 | MUST | both |  |
 | `transport-25.large-round-trip` | TRANSPORT-25 | MUST | both |  |
 | `transport-25.dispose-releases` | TRANSPORT-25 | MUST | both |  |
+| `transport-25.dispose-during-read-safe` | TRANSPORT-25 | MUST | both |  |
 | `transport-26.bodyless-methods` | TRANSPORT-26 | MUST | both |  |
 | `transport-27.inbound-downgrade` | TRANSPORT-27 | SHOULD | both |  |
 | `transport-28.file-range-replayable` | TRANSPORT-28 | SHOULD | both |  |

@@ -109,6 +109,106 @@ public sealed class DisposalAwareStreamTests
         Assert.Throws<NotSupportedException>(() => stream.Length);
     }
 
+    [Theory]
+    [InlineData("memory")]
+    [InlineData("array")]
+    [InlineData("copy")]
+    public async Task Cancelling_onDisposing_cancels_in_flight_async_reads(string overload)
+    {
+        using var onDisposing = new CancellationTokenSource();
+        using var caller = new CancellationTokenSource();
+        var inner = new BlockingReadStream();
+        using var stream = new DisposalAwareStream(inner, onDisposing.Token);
+
+        var op = overload switch
+        {
+            "memory" => stream.ReadAsync(new byte[4].AsMemory(), caller.Token).AsTask(),
+            "array" => stream.ReadAsync(new byte[4], 0, 4, caller.Token),
+            _ => stream.CopyToAsync(Stream.Null, 16, caller.Token),
+        };
+        await inner.ReadEntered.WaitAsync(Ct);
+
+        await onDisposing.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => op.WaitAsync(Ct));
+        Assert.False(caller.IsCancellationRequested);
+    }
+
+    [Theory]
+    [InlineData("memory")]
+    [InlineData("array")]
+    public async Task Cancelling_the_callers_token_preserves_the_callers_token_when_linked(string overload)
+    {
+        using var onDisposing = new CancellationTokenSource();
+        using var caller = new CancellationTokenSource();
+        var inner = new BlockingReadStream();
+        using var stream = new DisposalAwareStream(inner, onDisposing.Token);
+
+        var op = overload == "memory"
+            ? stream.ReadAsync(new byte[4].AsMemory(), caller.Token).AsTask()
+            : stream.ReadAsync(new byte[4], 0, 4, caller.Token);
+        await inner.ReadEntered.WaitAsync(Ct);
+
+        await caller.CancelAsync();
+
+        var ex = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => op.WaitAsync(Ct));
+        Assert.Equal(caller.Token, ex.CancellationToken);
+    }
+
+    [Fact]
+    public async Task Reading_after_the_owning_cts_is_cancelled_and_disposed_observes_cancellation_without_ObjectDisposedException()
+    {
+        CancellationToken cachedToken;
+        using (var onDisposing = new CancellationTokenSource())
+        {
+            cachedToken = onDisposing.Token;
+            await onDisposing.CancelAsync();
+        }
+
+        using var stream = new DisposalAwareStream(new BlockingReadStream(), cachedToken);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => _ = await stream.ReadAsync(new byte[4].AsMemory(), Ct));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => _ = await stream.ReadAsync(new byte[4], 0, 4, Ct));
+    }
+
+    private sealed class BlockingReadStream : Stream
+    {
+        private readonly TaskCompletionSource _entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task ReadEntered => _entered.Task;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => 0;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            _entered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
     private sealed class ForwardOnlyStream : Stream
     {
         public override bool CanRead => true;

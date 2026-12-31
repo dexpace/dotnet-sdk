@@ -18,16 +18,16 @@ What a constructor takes states who owns what. Pass a handler and you keep it; p
 
 | Constructor | Native client | Handler | Proxy | Can the native layer re-send? (`TRANSPORT-18`) |
 |---|---|---|---|---|
-| `()`, `(ILogger)`, `(SystemNetHttpClientOptions)` | owned, built by the transport | owned `SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = options.AllowCookies }` (`false` by default), disposed with the transport | `SystemNetHttpClientOptions.Proxy`, else direct | only when the proxy is an HTTP proxy that carries credentials |
+| `()`, `(ILogger)`, `(SystemNetHttpClientOptions)` | owned, built by the transport | owned `SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = options.AllowCookies, MaxResponseDrainSize = 0 }` (`UseCookies = false` by default), disposed with the transport | `SystemNetHttpClientOptions.Proxy`, else direct | only when the proxy is an HTTP proxy that carries credentials |
 | `(HttpMessageHandler)`, `(HttpMessageHandler, SystemNetHttpClientOptions)` | owned, an `HttpClient` the transport builds over your handler | **yours**: never disposed, never changed; rejected if primary follows redirects or keeps a cookie jar (`UseCookies = true`) unless `AllowCookies = true` | yours; `Proxy` in the options throws | yes (the chain is opaque) |
-| `(HttpClient)`, `(HttpClient, ILogger)`, `(HttpClient, SystemNetHttpClientOptions)` | **yours**: never disposed, never changed; its `Timeout` stays an outer bound, and the transport's 100 s default cuts a longer one | invisible (its cookie jar cannot be inspected or changed; `AllowCookies = true` throws) | yours; `Proxy` in the options throws | yes |
+| `(HttpClient)`, `(HttpClient, ILogger)`, `(HttpClient, SystemNetHttpClientOptions)` | **yours**: never disposed, never changed; its `Timeout` stays an outer bound, and the transport's 100 s default cuts a longer one | invisible (its cookie jar and drain settings cannot be inspected or changed; `AllowCookies = true` throws) | yours; `Proxy` in the options throws | yes |
 
 ```csharp
-// Owned: nothing to dispose but the transport. No proxy, no shared cookie jar, and no environment variable is read.
+// Owned: nothing to dispose but the transport. No proxy, no shared cookie jar, no drain-on-dispose reuse, and no environment variable is read.
 await using var owned = new SystemNetHttpClient();
 
 // Your handler (an IHttpClientFactory primary handler, say). It must not follow redirects or keep a shared cookie jar unless opted in.
-var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) };
+var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, MaxResponseDrainSize = 0, PooledConnectionLifetime = TimeSpan.FromMinutes(5) };
 await using var viaHandler = new SystemNetHttpClient(handler, new SystemNetHttpClientOptions { Timeout = TimeSpan.FromSeconds(30) });
 ```
 
@@ -46,8 +46,19 @@ cookie jar, either set `AllowCookies = true` on the owned construction, or enabl
 and pass `new SystemNetHttpClientOptions { AllowCookies = true }` to `new SystemNetHttpClient(handler, options)`. Explicit
 `Cookie` headers placed on a request by the caller are always sent regardless of `AllowCookies`.
 
+**Response draining on dispose (`TRANSPORT-25`, `TRANSPORT-7`; phase 13, #181, #149).** By default `SocketsHttpHandler` drains
+up to `MaxResponseDrainSize` (1 MiB) for up to `ResponseDrainTimeout` (2 s) when an unread response is disposed, so it can
+return the connection to its pool. If another thread is still reading that response body when `Response.Dispose()` runs,
+draining can return the connection to the pool with the first reader still attached — handing the next caller's response to
+that reader — or stall a blocking reader on an open-ended chunked stream for the full 2 s drain timeout. `CreatePrimaryHandler`
+therefore sets `MaxResponseDrainSize = 0` so disposing an unread response closes the connection at once, and the transport's
+response body cancels any in-flight asynchronous read before disposing the underlying `HttpResponseMessage`. Over a
+**borrowed `HttpClient`** or a **caller-owned handler**, the SDK cannot inspect or change the handler's `MaxResponseDrainSize`
+or `ResponseDrainTimeout`: configure `MaxResponseDrainSize = 0` on your `SocketsHttpHandler` yourself (or build it with
+`CreatePrimaryHandler`) if you dispose responses concurrently with blocking reads.
+
 Over a **borrowed `HttpClient`**, its handler and cookie jar cannot be inspected or changed (`TRANSPORT-15`): configure
-`UseCookies = false` on the client's handler yourself, and passing `AllowCookies = true` with a borrowed `HttpClient` throws
+`UseCookies = false` and `MaxResponseDrainSize = 0` on the client's handler yourself, and passing `AllowCookies = true` with a borrowed `HttpClient` throws
 `ArgumentException`. A primary of any other type is accepted (inspecting it would take reflection) and the redirect last-line
 check still applies to every construction: a final request URI that differs from the one sent in scheme, host, port or path
 fails the call with a non-retryable `SdkException`, because a credential may already have crossed an origin. A chain whose
@@ -300,9 +311,9 @@ longer re-sent by the native client; that is a fix of `TRANSPORT-2`, not a break
 |---|---|---|
 | 13 | the owned transport and the DI named client disable the shared cookie jar (`UseCookies = false`), and the handler constructor rejects a primary handler with `UseCookies = true` unless `AllowCookies = true` | pass explicit `Cookie` headers on requests, or set `UseCookies = false` on your handler; to opt in to a shared jar, set `SystemNetHttpClientOptions.AllowCookies = true` (and `handler.UseCookies = true` on a caller-supplied handler) |
 
-## Factory-built chains (`TRANSPORT-1`, `-15`, `-29`, `-30`; phase 9, P9-12; phase 13, #182)
+## Factory-built chains (`TRANSPORT-1`, `-7`, `-15`, `-25`, `-29`, `-30`; phase 9, P9-12; phase 13, #182, #181, #149)
 
-*Added 2026-10-13 (phase 9); updated for #182 (phase 13).* `SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds: `AllowAutoRedirect = false`, `UseCookies = options.AllowCookies` (`false` by default), `UseProxy` only when `Proxy` is set (through the
+*Added 2026-10-13 (phase 9); updated for #182, #181 and #149 (phase 13).* `SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds: `AllowAutoRedirect = false`, `UseCookies = options.AllowCookies` (`false` by default), `MaxResponseDrainSize = 0` (so disposing an unread response closes its connection promptly rather than draining and pooling an active connection or delaying a blocking reader for 2 s), `UseProxy` only when `Proxy` is set (through the
 internal adapter over `ProxyOptions`), server `Credentials` unset, and the `TRANSPORT-30` warnings through `options.Logger`. The owned construction is built on it, so the invariants have one source. The caller owns the returned handler: pass it as the
 primary of a chain given to `new SystemNetHttpClient(chain, options)` with `options.Proxy` left `null` (that constructor refuses a proxy: a handler you own keeps its own). To opt in to a shared cookie jar through the returned handler, build it with `AllowCookies = true` (or set `handler.UseCookies = true` and an optional `CookieContainer`) and pass `AllowCookies = true` in `options` to `new SystemNetHttpClient(chain, options)`. The DI package builds each named client's primary this way and
 composes it with `IHttpClientFactory`'s chain; see [`dependency-injection.md`](./dependency-injection.md). Since phase 11 the handler also carries the `PlaintextStreamFilter` that ends the native re-send (`TRANSPORT-2`, above), so a
