@@ -24,7 +24,6 @@ public sealed class ActivityRecorder : IDisposable
     private readonly List<Activity> _started = [];
     private readonly List<Activity> _stopped = [];
     private readonly Lock _gate = new();
-    private readonly bool _scoped;
     private readonly ActivitySource? _rootSource;
     private readonly Activity? _previous;
 
@@ -38,21 +37,20 @@ public sealed class ActivityRecorder : IDisposable
     private ActivityRecorder(string[] sourceNames, bool scoped)
     {
         var names = new HashSet<string>(sourceNames, StringComparer.Ordinal);
-
-        // Set before the listener is registered: its callbacks run on other threads from that moment, before Root exists.
-        _scoped = scoped;
         if (scoped)
         {
             names.Add(RootSourceName);
             _previous = Activity.Current;
         }
 
+        // The callbacks run on other threads from the moment the listener is registered, before Root exists, so they carry the scoped flag
+        // themselves: there is no field to set too late.
         _listener = new ActivityListener
         {
             ShouldListenTo = source => names.Contains(source.Name),
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
-            ActivityStarted = activity => Record(_started, activity),
-            ActivityStopped = activity => Record(_stopped, activity),
+            ActivityStarted = activity => Record(_started, activity, scoped),
+            ActivityStopped = activity => Record(_stopped, activity, scoped),
         };
         ActivitySource.AddActivityListener(_listener);
 
@@ -108,11 +106,11 @@ public sealed class ActivityRecorder : IDisposable
         _rootSource?.Dispose();
     }
 
-    private void Record(List<Activity> list, Activity activity)
+    private void Record(List<Activity> list, Activity activity, bool scoped)
     {
         // Read Root once: another thread's activity can stop while the constructor is still creating it.
         var root = Root;
-        if (_scoped && (root is null || ReferenceEquals(activity, root) || activity.TraceId != root.TraceId))
+        if (scoped && (root is null || ReferenceEquals(activity, root) || activity.TraceId != root.TraceId))
         {
             // Before the root exists nothing of this recorder's trace has started, so whatever stops then is foreign.
             return;
