@@ -111,12 +111,18 @@ public sealed class SystemTextJsonSerde : ISerde
     public async ValueTask SerializeAsync<T>(Stream destination, T value, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        var info = GetTypeInfo<T>(forSerialize: true);
         try
         {
+            var info = GetTypeInfo<T>(forSerialize: true);
             await JsonSerializer.SerializeAsync(destination, value, info, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        catch (ObjectDisposedException)
+        {
+            // ObjectDisposedException derives from InvalidOperationException; propagate unwrapped so callers such as
+            // HttpResponseException.GetError(Async) recognise a consumed stream rather than a codec failure (#161).
+            throw;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
         {
             throw new SerializationException($"Failed to serialize '{typeof(T)}' to JSON.", ex);
         }
@@ -126,12 +132,16 @@ public sealed class SystemTextJsonSerde : ISerde
     public async ValueTask<T?> DeserializeAsync<T>(Stream source, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
-        var info = GetTypeInfo<T>(forSerialize: false);
         try
         {
+            var info = GetTypeInfo<T>(forSerialize: false);
             return await JsonSerializer.DeserializeAsync(source, info, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
         {
             throw new DeserializationException($"Failed to deserialize JSON to '{typeof(T)}'.", ex);
         }
@@ -150,12 +160,16 @@ public sealed class SystemTextJsonSerde : ISerde
     public T? Deserialize<T>(Stream source)
     {
         ArgumentNullException.ThrowIfNull(source);
-        var info = GetTypeInfo<T>(forSerialize: false);
         try
         {
+            var info = GetTypeInfo<T>(forSerialize: false);
             return JsonSerializer.Deserialize(source, info);
         }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
         {
             throw new DeserializationException($"Failed to deserialize JSON to '{typeof(T)}'.", ex);
         }
@@ -165,11 +179,15 @@ public sealed class SystemTextJsonSerde : ISerde
     public void Serialize<T>(IBufferWriter<byte> destination, T value)
     {
         ArgumentNullException.ThrowIfNull(destination);
-        var info = GetTypeInfo<T>(forSerialize: true);
-        using var writer = new Utf8JsonWriter(destination);
         try
         {
+            var info = GetTypeInfo<T>(forSerialize: true);
+            using var writer = new Utf8JsonWriter(destination);
             JsonSerializer.Serialize(writer, value, info);
+        }
+        catch (ObjectDisposedException)
+        {
+            throw;
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
         {
@@ -180,12 +198,16 @@ public sealed class SystemTextJsonSerde : ISerde
     /// <inheritdoc/>
     public T? Deserialize<T>(ReadOnlySpan<byte> utf8)
     {
-        var info = GetTypeInfo<T>(forSerialize: false);
         try
         {
+            var info = GetTypeInfo<T>(forSerialize: false);
             return JsonSerializer.Deserialize(utf8, info);
         }
-        catch (Exception ex) when (ex is JsonException or NotSupportedException)
+        catch (ObjectDisposedException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException)
         {
             throw new DeserializationException($"Failed to deserialize JSON to '{typeof(T)}'.", ex);
         }
@@ -193,17 +215,11 @@ public sealed class SystemTextJsonSerde : ISerde
 
     private JsonTypeInfo<T> GetTypeInfo<T>(bool forSerialize)
     {
-        try
+        // TryGetTypeInfo returns false for unregistered types without throwing, while genuine metadata-creation
+        // errors (InvalidOperationException, NotSupportedException) propagate to the caller's catch and are chained.
+        if (_options.TryGetTypeInfo(typeof(T), out var raw) && raw is JsonTypeInfo<T> info)
         {
-            if (_options.GetTypeInfo(typeof(T)) is JsonTypeInfo<T> info)
-            {
-                return info;
-            }
-        }
-        catch (NotSupportedException)
-        {
-            // Source-generated contexts throw NotSupportedException for unregistered types
-            // instead of returning null; map to the SDK exception type below.
+            return info;
         }
 
         return forSerialize

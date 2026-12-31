@@ -97,8 +97,10 @@ var serde = new SystemTextJsonSerde(SystemTextJsonSerde.CreateDefaultOptions(App
   options.
 - **Generation mode.** Use a `JsonSerializerContext` in the default mode or `Metadata`. A context generated with
   `GenerationMode = Serialization` (the fast-path-only mode) carries no property metadata, so neither the Tristate wiring nor any options
-  other than the context's own can serialize through it (the failure is an `InvalidOperationException` from System.Text.Json, which
-  the synchronous `Serialize` wraps as a `SerializationException`; measured on SDK 10.0.401 in the phase's pre-flight and pinned by a test).
+  other than the context's own can serialize through it (the failure is an `InvalidOperationException` from System.Text.Json, which both
+  synchronous and asynchronous `Serialize` and `Deserialize` wrap as a `SerializationException` or `DeserializationException`, along with
+  other STJ model definition errors such as an `init`-only `[JsonExtensionData]` property or colliding `[JsonPropertyName]`; measured on
+  SDK 10.0.401 in the phase's pre-flight and pinned by tests).
 
 ### Strict coercion (`SERDE-21`, `SERDE-22`)
 

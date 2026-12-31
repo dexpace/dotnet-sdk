@@ -232,8 +232,102 @@ public sealed class TristateJsonTests
 
         var ex = Assert.Throws<DeserializationException>(() => Decode<QuirkHolder>(serde, """{"q":5}"""));
 
-        Assert.IsAssignableFrom<JsonException>(ex.InnerException);
-        Assert.Contains("Quirky", ex.InnerException!.Message, StringComparison.Ordinal);
+        var jsonEx = Assert.IsAssignableFrom<JsonException>(ex.InnerException);
+        Assert.Contains("Quirky", jsonEx.Message, StringComparison.Ordinal);
+        Assert.Equal("$.q", jsonEx.Path);
+    }
+
+    // ---- JSON path preservation on bad Tristate values (#160) ------------------------------------------------------
+
+    [Fact]
+    public async Task A_bad_value_inside_a_Tristate_field_preserves_the_json_path()
+    {
+        await AssertJsonPathAsync<WidgetPatch>("""{"size":"x"}""", "$.size");
+    }
+
+    [Fact]
+    public async Task A_bad_value_inside_a_Tristate_array_element_preserves_the_json_path()
+    {
+        await AssertJsonPathAsync<IntArrayHolder>("""{"items":[1,"x"]}""", "$.items[1]");
+    }
+
+    [Fact]
+    public async Task A_bad_value_inside_a_Tristate_dictionary_entry_preserves_the_json_path()
+    {
+        await AssertJsonPathAsync<IntDictHolder>("""{"map":{"k":"x"}}""", "$.map.k");
+    }
+
+    [Fact]
+    public async Task A_type_mismatch_on_a_nested_object_Tristate_field_preserves_the_json_path()
+    {
+        await AssertJsonPathAsync<NestedPatch>("""{"inner":123}""", "$.inner");
+    }
+
+    [Fact]
+    public async Task A_number_for_a_Tristate_string_field_preserves_the_json_path_and_throws_JsonException()
+    {
+        await AssertJsonPathAsync<WidgetPatch>("""{"name":123}""", "$.name");
+    }
+
+    [Fact]
+    public async Task A_float_or_bool_for_a_Tristate_int_field_preserves_the_json_path()
+    {
+        await AssertJsonPathAsync<WidgetPatch>("""{"size":1.5}""", "$.size");
+        await AssertJsonPathAsync<WidgetPatch>("""{"size":true}""", "$.size");
+    }
+
+    [Fact]
+    public async Task A_bad_field_inside_a_nested_object_Tristate_preserves_path()
+    {
+        await AssertJsonPathAsync<NestedPatch>("""{"inner":{"name":"g","size":"x"}}""", "$.inner");
+    }
+
+    [Fact]
+    public void Non_strict_NumberHandling_still_applies_for_Tristate_reads_and_writes()
+    {
+        var options = new JsonSerializerOptions(JsonSerializerDefaults.Web)
+        {
+            NumberHandling = JsonNumberHandling.AllowReadingFromString | JsonNumberHandling.WriteAsString,
+            TypeInfoResolver = TristateTestContext.Default,
+        };
+        var serde = new SystemTextJsonSerde(options);
+
+        var decoded = Decode<WidgetPatch>(serde, """{"size":"42"}""")!;
+        Assert.Equal(Tristate.Present(42), decoded.Size);
+
+        var encoded = Encode(serde, new WidgetPatch(default, 42, default));
+        Assert.Equal("""{"size":"42"}""", encoded);
+    }
+
+    [Fact]
+    public void A_contravariant_element_converter_still_decodes_inside_Tristate()
+    {
+        var options = SystemTextJsonSerde.CreateDefaultOptions(TristateTestContext.Default);
+        options.Converters.Insert(0, new ContravariantBasePayloadConverter());
+        var serde = new SystemTextJsonSerde(options);
+
+        var decoded = Decode<ContravariantHolder>(serde, """{"item":"tagged"}""")!;
+
+        Assert.True(decoded.Item.IsPresent);
+        Assert.Equal("tagged", decoded.Item.Value.Tag);
+    }
+
+    private static async Task AssertJsonPathAsync<T>(string json, string expectedPath)
+    {
+        var serde = Serde();
+        var bytes = Encoding.UTF8.GetBytes(json);
+
+        var spanEx = Assert.Throws<DeserializationException>(() => serde.Deserialize<T>(bytes));
+        Assert.Equal(expectedPath, Assert.IsAssignableFrom<JsonException>(spanEx.InnerException).Path);
+
+        using var syncStream = new MemoryStream(bytes);
+        var streamEx = Assert.Throws<DeserializationException>(() => serde.Deserialize<T>(syncStream));
+        Assert.Equal(expectedPath, Assert.IsAssignableFrom<JsonException>(streamEx.InnerException).Path);
+
+        using var asyncStream = new MemoryStream(bytes);
+        var asyncEx = await Assert.ThrowsAsync<DeserializationException>(
+            () => serde.DeserializeAsync<T>(asyncStream, TestContext.Current.CancellationToken).AsTask());
+        Assert.Equal(expectedPath, Assert.IsAssignableFrom<JsonException>(asyncEx.InnerException).Path);
     }
 
     // ---- positions with no key: SERDE-20 ---------------------------------------------------------------------------

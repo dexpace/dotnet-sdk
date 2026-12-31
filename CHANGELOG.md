@@ -91,6 +91,13 @@ Not built, each with a trigger (`docs/first-release.md`, "Post-v1 packages"):
 
 The first publish itself is held on the lead's actions (nuget.org organisation and `Dexpace.*` prefix, trusted publishing, the `nuget` environment, the `main` ruleset): `docs/first-release.md`.
 
+### Phase 13 — Security and stand-alone defects (#189)
+
+#### Fixed
+
+- **A bad value inside a `Tristate<T>` field preserves its JSON path** (#160). `TristateConverter<T>.Read` now invokes the element's `JsonConverter<T>` directly when `JsonNumberHandling` is `Strict` instead of starting a nested `JsonSerializer.Deserialize`, so a `JsonException` on a `Tristate<T>` property, array element, dictionary entry, or nested object reports the full path (for example `$.size`, `$.items[1]`, `$.map.k`, `$.inner`) rather than resetting to `$`. Non-strict `NumberHandling` (such as `AllowReadingFromString`) and non-`JsonConverter<T>` contravariant converters still fall back to `JsonSerializer.Deserialize`, and `Write` keeps `JsonSerializer.Serialize` so `WriteAsString` is unaffected.
+- **System.Text.Json model definition errors no longer escape `SystemTextJsonSerde` unwrapped** (#161). All five `ISerde` methods (`Serialize`, `SerializeAsync`, `Deserialize(ReadOnlySpan<byte>)`, `Deserialize(Stream)`, `DeserializeAsync`) now resolve `JsonTypeInfo<T>` inside the guarded block via `TryGetTypeInfo` and wrap `InvalidOperationException` (such as an `init`-only `[JsonExtensionData]` property, duplicate `[JsonPropertyName]`, or `GenerationMode.Serialization` metadata errors) in `SerializationException` / `DeserializationException` naming the target type, while propagating `ObjectDisposedException` unwrapped so callers such as `HttpResponseException.GetError(Async)` still recognise a consumed stream.
+
 ### Security
 
 Roadmap phase 1, defects S1–S9, each pinned by a `[Trait("Category", "Security")]` regression test in
