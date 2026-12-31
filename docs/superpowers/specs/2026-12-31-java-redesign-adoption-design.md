@@ -1,266 +1,254 @@
 # What the .NET SDK should take from the java-sdk redesign
 
-**Status:** analysis and recommendation, for the lead's decision. No source file is changed by it.
-**Written against:** `dotnet-sdk@6134342` and `java-sdk@a3e09f0`. The redesign is `java-sdk@09c543e` (#601), the renames in
-`d5a55e4` (#613) and the fixes around them.
+**Status:** second version, revised after six independent reviews. For the lead's decision. No source file is changed by it.
+**Written against:** `dotnet-sdk@6134342` and `java-sdk@a3e09f0`. The redesign is `java-sdk@09c543e` (#601 there) and the commits after it.
 
 ## The answer
 
 **Do not port the plugin engine. Take the guarantees it introduced, in .NET form, and fix the defects this comparison exposed.**
 
-Java rebuilt its pipeline because it had two hand-mirrored stacks (sync and async), a cursor that skipped steps when nobody
-copied it, and capabilities that could not be installed. This port has none of those: each shipped policy has one body for both
-faces, `PipelineRunner` can be run again safely, and every capability is a policy. A plugin object, ordering by string id, a
-suspend engine, forks, context propagators and an event bus would solve problems .NET does not have.
+Java rebuilt its pipeline because it had two hand-mirrored stacks, a cursor that skipped steps, and capabilities that could not be
+installed. This port has none of those. It does share two of Java's other causes: credential handling that depends on which base
+class a policy derives from, and more pipeline stages than there are meanings for them.
 
-What Java got right, and .NET lacks, is a set of runtime-owned promises:
+Four guarantees are worth taking:
 
-1. A credential never reaches a host the application did not trust, whoever attached it.
-2. A deadline bounds the whole call, and a retry gives up when it cannot fit.
-3. One extension model, and no process-wide call state.
+1. A credential the SDK holds reaches only hosts the application trusts.
+2. A deadline bounds the whole call, including a body the SDK reads itself, and a retry gives up when it cannot fit.
+3. There is one extension model and no process-wide call state.
 4. Observing a body never changes the call.
 
-Looking for them turned up five high-severity defects in the current code. Those come first, whatever is decided about the rest.
+Nothing is published, so breaking changes are free today. They stay possible later:
+[`versioning.md`](../../sdk-documentation/versioning.md) lets a `0.y` minor break.
 
-Nothing is published yet, so every breaking change below is free for consumers today. It is not impossible later:
-[`versioning.md`](../../sdk-documentation/versioning.md) lets a `0.y` minor break. It only gets more expensive.
+## What the reviews changed
 
-## Defects to fix first
+Five reviewers approved the direction with changes, and one asked for package A to be reworked. All six agreed on not porting the engine. The first
+version was wrong in these places:
 
-Each was reproduced at least twice. The five in the table are high severity.
+- **The trust rule did not hold.** Two reviewers broke it. Package A now has a different rule, built and run against their cases.
+- **`AuthScheme` cannot be a struct.** The first version cited `Method` as precedent; `Method` is a `sealed record`, and the design rules a struct out.
+  Package B also gave a named scheme nowhere to keep its credential.
+- **"Overall" stopped at the headers.** A typed call could still hang on its body.
+- **Bounding a synchronous read by disposing the response is harmful.** It can disturb the next request on the connection. Package F says what to do instead.
+- **The order contradicted itself.** Some "independent" fixes need a specification ruling, and the test client that should shape the API came last.
+- **Several numbers were wrong:** the size of package E, the count of ledger citations, and the list of packages that depart from the specification.
 
-| # | Defect | Observed | Fix |
-|---|---|---|---|
-| 1 | **One user's cookies go out on another user's request.** `SystemNetHttpClient.CreatePrimaryHandler` leaves `UseCookies` at the runtime default, so all callers of one client share a jar. The DI client has it too. | Bob's request carried `Cookie: session=ALICE` | `UseCookies = false`; document the opt-in. One line. |
-| 2 | **`Send` hangs forever on a stalled error body.** Retry and error mapping drain a 4xx/5xx body with only the caller's token. | Sync `Send` against a stalled 503, with transport, attempt, overall and per-call timeouts all at or under 1 s: still blocked at 4 s | An absolute time limit on the drain in `ErrorBodyBuffer`. An idle limit is not enough: a body trickling one byte every 200 ms held a call for more than 8 s. |
-| 3 | **Undisposed responses are never collected.** `ContextStore` is static and holds up to 10,000 responses strongly. `HttpClient` recovers from a forgotten `Dispose`; this SDK prevents it. A policy that calls `Response.WithBody` leaks even when the caller disposes correctly. | 1,000 undisposed responses: 0 alive through the transport, 1,000 alive through an empty pipeline | Delete the store (package E). Nothing in `src/` reads it. |
-| 4 | **A transient 502 can stall a call for an hour.** `X-RateLimit-Reset` is read by default on any retryable status, and GitHub-style APIs send it on every response. | Backoff armed for 56 min 58 s | Remove it from the default pacing headers; keep it configurable. |
-| 5 | **A next-page URL from the response body receives the caller's token.** Each page is a new call, so its own URL counts as the trusted origin. | `evil.example.net` got `Authorization: Bearer TOKEN` | Package A. |
+## Tracked work
 
-Medium and low, each small:
+The defects and gaps are filed as #135 to #180. Each names the revision, a reproduction and the observed result. Seven further reports concern
+security. [`SECURITY.md`](../../../SECURITY.md) keeps those out of public issues, so they are not described here. They come first.
 
-- `UrlRedactor` prints the password in `https:/user:PASSWORD@host/x` (one slash). It reaches logs and exception messages. Java
-  fixed this in `2087632` (#569).
-- `BasicCredential` rejects an empty password, which key-as-username APIs require.
-- The token cache runs a fetch under the first caller's token. With a 300 ms endpoint and 200 ms deadlines, no caller ever
-  succeeds. A hung background refresh blocks everyone once the token expires.
-- A token passed to a synchronous body read does not cancel a blocked read.
-- An attempt timeout is recorded on the span, metric and log as "cancelled by the caller".
-- The owned transport never rotates pooled connections; the DI transport does, every 2 minutes.
-- In DI, a conflicting policy passes host start, then fails on first use and recommends a method the builder does not have.
-- `OverallTimeout` is ignored without an error when `OperationPolicy` is not installed.
+| Package | Issues |
+|---|---|
+| A. Trust boundary | #164, #180, and part of the security reports |
+| B. Authentication | #144, #145, #146, #147, #168 |
+| C. Policy contract | #137, #153, #156, #158 |
+| D. Options and deadlines | #138 to #143, #162, #166, #176, #177, #179 |
+| E. Deletions | #135 |
+| F. Bodies and telemetry | #136, #148, #149, #159, #163, #165, #167 |
+| G. Public surface | #150, #151, #152, #154, #155, #157, #160, #161, #169, #170, #171, #172, #175, #178 |
+| Process | #173, #174 |
 
-## What to adopt
+## The packages
 
 Sizes are relative: S touches a few files, M a subsystem, L several.
 
 ### A. A trust boundary the runtime owns (high value, M)
 
-**Gap.** Withholding is per policy. After a cross-origin 302, the other host receives a caller's `X-Api-Key`, any header stamped by a
-`PerAttempt` policy, and `Authorization` from any policy that does not derive from `AuthorizationPolicy`. `RedirectPolicy`
-documents this as a residual. Nested pipelines and body-carried page links leak as well.
+**The rule.** The client trusts one set of origins: `DexpaceClientOptions.BaseAddress` and `TrustedOrigins`. With no `BaseAddress`, the call's first
+request stands in for it.
 
-**Shape.** Java anchors trust to the first request of a call. .NET can do better, because `DexpaceClientOptions.BaseAddress` already says
-which host the client is for:
+- The SDK attaches a credential only when both the call's first URL and the URL about to be requested are trusted.
+- Any other request carries only headers known to be safe, such as `Accept`, `User-Agent`, `Content-*` and `traceparent`. If it goes to the host the
+  caller addressed, it also carries the headers the caller set.
 
-- The **client's credential** goes only to the client's origin (`BaseAddress`, or the call's first request when unset) and to `TrustedOrigins`.
-- **Headers set on a call** go only to the origin that call was addressed to.
+Nobody has to declare a secret name, so there is nothing to forget. Logging already works this way: a header is private unless it is on the allowed list.
+
+The check runs in `PipelineTerminal`, after every stage and on both faces. A withheld header is logged as a warning that does not depend on `HttpLogLevel`.
 
 ```csharp
 var options = new DexpaceClientOptions
 {
     BaseAddress = new Uri("https://api.example.com"),
-    Secrets = new() { HeaderNames = ["X-Session-Token"], TrustedOrigins = [new Uri("https://eu.api.example.com")] },
+    TrustedOrigins = [new Uri("https://eu.api.example.com")],
 };
 ```
 
-The check sits in `PipelineTerminal`, after every stage, on both faces. Common key headers are secret by default; a policy declares its
-own through one member that replaces `WithheldHeaderNames`. A withheld header is logged by name.
+**Prototype results,** over 16 cases:
 
-**Prototyped** against the core suite, in a scratch copy:
+- **Right in 13.** These cover redirects, page links in the body, page fetchers, nested pipelines, policies at different stages, regional and failover hosts, chains that
+  leave and return, and headers a caller sends on purpose.
+- **Still exposed in 3.** A page fetcher when `BaseAddress` is unset; a key in the query string; and a decorator that rebuilds `RequestOptions` between two nested pipelines when neither has a
+  `BaseAddress`.
+- **Out of reach.** Anything added below the terminal, by the caller's own `HttpClient`.
 
-| Route to the other host | Today | Prototype |
-|---|---|---|
-| Caller's `X-Api-Key`, 302 | leaks | withheld |
-| `Authorization` stamped by a plain policy, 302 | leaks | withheld |
-| Nested pipeline that holds auth, 302 | leaks | withheld |
-| Next URL in the body, `Pageable.Create` | leaks | withheld |
-| Next URL in the body, `Pageable.FromFetchers`, `BaseAddress` set | leaks | withheld |
-| The same, `BaseAddress` unset | leaks | **still leaks** |
-| A secret header nobody declared | leaks | **still leaks** |
-| A header the caller deliberately sends to that host | sent | sent |
+**Settle before building:**
 
-**Costs to accept.** A policy that re-aims a call at another host (regional failover) loses credentials until that host is trusted, so
-`TrustedOrigins` must ship in the same change. `LinkHeader(allowCrossOrigin: true)` is documented to send the credential along and
-would have to mean "trusted" or go away. An `https` to `http` next link must be refused, not sent without credentials.
+- `TrustedOrigins` entries are validated and stored as origins: `http` or `https`, no user info, no path, no wildcard. The record needs hand-written equality.
+- `CreateDefault` has to accept options in the same change. Today its pipelines cannot have a `BaseAddress`.
+- When the call itself, and not a redirect, targets an untrusted host while the client holds a credential, throw before sending and name `TrustedOrigins`.
+  The prototype sends without the credential, which ends in an unexplained 401.
+- `LinkHeader(allowCrossOrigin: true)` is replaced by `TrustedOrigins`, and an `https` to `http` next link is refused.
 
-### B. An auth model that can express real APIs (high value, L; type shapes first)
+### B. An auth model that can express real APIs (high value, L)
 
-**Gap.** `AuthRequirement` holds one scheme, `AuthScheme` is a closed enum with one `ApiKey`, the credential hook returns one header, and an API
-key can only be a header. So two keys on one request, a key in the query string, and signers that set several headers (SigV4, DPoP) cannot
-be written. The workaround, a hand-written policy, falls outside the HTTPS and cross-origin guards.
+Two credentials on one request, a key in the query string and signers that set several headers cannot be written today.
 
-**Shape.** Follow this repository's own `Method` and `Status`, not Java's authenticator registry:
+- **Scheme names are open.** A requirement is a list of entries that all apply, each with a scheme name, its scopes and its parameters. The name type is a
+  `sealed record`. "Anonymous" is a property of the requirement, not a name somebody could pick.
+- **Credentials are found by name.** `AuthCredentials` has one slot per kind; it becomes a map with typed helpers. Configuration gets `Auth:Schemes:<name>:…`.
+- **The hook returns the authorized `Request`,** and the runtime checks its origin and scheme again. Entries apply in registration order, with signers last. If any entry has no
+  credential, nothing is sent.
+- **Then** the `Auth` stage accepts only `AuthorizationPolicy`. Closing it earlier would push signers to an unguarded stage.
+- **A query-string key** follows A, because the runtime has to remember the value it added and remove that value for other hosts.
 
-- `AuthScheme` becomes an open `readonly record struct` (`AuthScheme.ApiKey`, `AuthScheme.Of("appKey")`).
-- One `AuthRequirement` can hold several schemes that all apply.
-- The hook returns the authorized `Request` instead of a header pair, and the runtime re-checks its origin and scheme.
-- `ApiKeyCredential.InQuery(key, "api_key")`.
-- Once that hook exists, the `Auth` stage accepts only `AuthorizationPolicy`. Doing that first would push signers to an unguarded stage.
+Write the complete `PublicAPI` diff before approving this package. Land the types and the stamping together: a requirement type whose main feature fails at run time is worse than one added
+later.
 
-A and B rewrite the same abstract members, so design them together. If time is short, land the type shapes now and multi-scheme stamping later.
+### C. One policy contract, with no hidden blocking (high value, M)
 
-### C. One policy contract that cannot deadlock (high value, S to M)
-
-**Gap.** `HttpPipelinePolicy.Process` has a default that blocks on `ProcessAsync`. An async-only policy that awaits without `ConfigureAwait(false)`
-deadlocks `Send` in a WPF or WinForms host. Even a one-line header stamp needs a class with two overrides.
-
-**Shape.** Make `Process` (and `TokenCredential.GetToken`) abstract, and add the base class Azure.Core users already know, plus two
-builder methods:
+- `HttpPipelinePolicy.Process` and `TokenCredential.GetToken` become abstract.
+- `Send` over a transport with no synchronous face throws `NotSupportedException` and names `AsBlocking`. Without this the same deadlock survives with every policy correct.
+- `HttpPipelineSynchronousPolicy` gives simple policies one body for both faces. Both hooks return a value. The first version had `void OnReceivedResponse`, which could never
+  replace a response.
+- `builder.OnRequest` and `builder.OnResponse` take a lambda, at `PerCall`, `PerHop` and `PerAttempt` only.
+- The responses of a failed attempt are released. One that arrives after the failure is released on arrival, and an exception must carry a buffered copy, not a live response.
 
 ```csharp
-builder.OnRequest(PipelineStage.PerCall, (request, context) => request.WithHeader("X-Tenant", tenantId));
-
 public abstract class HttpPipelineSynchronousPolicy : HttpPipelinePolicy
 {
     protected virtual Request OnSendingRequest(Request request, PipelineContext context) => request;
-    protected virtual void OnReceivedResponse(Response response, PipelineContext context) { }
+    protected virtual Response OnReceivedResponse(Response response, PipelineContext context) => response;
 }
 ```
 
-Also release the responses a drive received when that drive **fails**. Today a policy that throws after headers strands the connection;
-with a connection cap, the next attempt hangs.
+A policy that sends again must still dispose the response it replaces. That stays the author's duty, so `PipelineRunner` has to say it.
 
-Making a member abstract after publish breaks every implementer, so this is the clearest case for doing it now.
+### D. One per-call options type, and deadlines that hold (high value, L)
 
-### D. One per-call options type, and deadlines that hold (high value, M)
+| Option | Bounds | Default | Set on |
+|---|---|---|---|
+| `OverallTimeout` | the call, including the body when the SDK reads it (typed calls, pages) | none | client, call |
+| `AttemptTimeout` | one send, to the headers | 100 s, moved here from the transport | client, call |
+| `ReadTimeout` | the longest gap between two body reads (package F) | 100 s, off for `text/event-stream` | client, call |
 
-**Gap.** `RequestOptions.Timeout` is documented as the per-call timeout but bounds one send: 500 ms against a dead server took 2.1 s and three sends.
-Retry ignores the deadline: with 1 s left and `Retry-After: 30`, it waits out the second, throws a timeout and discards the 503 it had.
-`OperationDescriptor.OperationId` is dropped, so every operation is a span named `GET`. A caller cannot pass a typed value to a policy.
+One rule for all three: `null` means "use the next level's value", and `Timeout.InfiniteTimeSpan` means "none". The pipeline resolves them once. It gives the transport the
+effective attempt value and clears the overall one, because two layers arming the same deadline race. The transport's own `Timeout` applies only without a pipeline.
 
-**Shape.**
+- **Failures.** One mapping point decides by asking which source fired, not by the exception's type. A caller's cancellation keeps the caller's token.
+- **Retry.** The call carries its absolute deadline. When the next wait does not fit, the live response is returned unread. A server hint above `MaxRetryAfter` (60 s) also
+  ends the retries; it never causes an early one.
+- **Token fetches.** Short deadlines make #144 worse, so the detached fetch lands first.
+- **`RequestOptions`** gains `Headers` and typed properties, with a matching `TryGetProperty`, and loses `Timeout` and the unread `Tags`. The `Send` overloads that take
+  `DexpaceClientOptions` go, once redirects can be turned off for one call.
+- **The operation's name** comes from `OperationDescriptor`, which already holds it. It does not belong on the options the caller fills in.
 
-```csharp
-public sealed record RequestOptions
-{
-    public TimeSpan? OverallTimeout { get; init; }   // the whole call, to the final headers
-    public TimeSpan? AttemptTimeout { get; init; }   // one send
-    public string? OperationName { get; init; }      // names the operation span; set by generated code
-    public RequestOptions WithProperty<T>(PipelinePropertyKey<T> key, T value);
-    // MaxRetries, Auth and OperationAuth as today; Timeout and the unread Tags go
-}
-```
+### E. Delete what Java deleted (high value, L)
 
-- The pipeline arms the overall deadline itself, so `OperationPolicy` and the `Operation` stage go.
-- Retry returns the response it has when the next wait does not fit. `RetryOptions.MaxRetryAfter` (60 s) caps server hints only,
-  never a delay the user configured.
-- The `Send` overloads taking `DexpaceClientOptions` go. That needs `DexpacePipeline.CreateDefaultBuilder()` and options on `CreateDefault` first.
-- A transport called without a pipeline applies the smaller of the two timeouts, with a kit assertion.
+`Execution/` and `Recovery/` hold 1,607 lines. About 1,100 of them can go, with the 482 tests of the two folders to remove or port.
 
-### E. Delete what Java deleted (high value, M)
-
-| Remove | Why |
+| Type | Fate |
 |---|---|
-| `Execution/`: the context chain, `ContextStore`, `DexpaceCallContexts` | Causes defect 3. No reader in `src/`. In a prototype without the store's registrations, 7 of 5,684 core tests failed, all asserting on the store. |
-| `Recovery/`: dispatcher, chains, `RetryRecovery`, step interfaces | A second extension model and a second retry path. No pipeline or DI path runs it, apart from one one-step chain in `ErrorMappingPolicy`. |
-| `PipelineStage.Serde`, with `PipelineContext.Activity` and `WithActivity` | A reserved slot with no policy, below auth. `Activity` is only ever set there. |
+| `ContextStore`, `DexpaceCallContexts`, the four context types | deleted |
+| `RecoveryDispatcher`, both chains, `RetryRecovery`, the step interfaces, `StepFailure` | deleted |
+| `Outcome` | internal, next to the retry engine |
+| `IdempotencyKeyStep`, `ClientIdentityStep`, `ErrorMappingStep` | folded into their policies, which keep the settings |
+| `ClientIdentityMode` | moved beside its policy |
+| `CallKey`, `InstrumentationContext` | replaced by a call number and the operation's `Activity` on `PipelineContext` |
+| `PipelineStage.Serde`, `PipelineContext.Activity`, `WithActivity` | deleted; no shipped policy uses the stage |
 
-That is about 1,600 source lines and 150 of core's 1,370 public API lines. `BoundedMap` stays: the token cache and Digest nonces use it.
-Do this before the other packages, so nothing is reworked and then deleted.
+`BoundedMap` stays, because the token cache and Digest use it. The `Operation` stage goes with D. `PerHop` ships no policy either: keep it only if the test client or a named use needs it.
 
-### F. Body logging and body reads that leave the call alone (high value, M)
+### F. Bodies and telemetry that leave the call alone (medium value, L)
 
-**Gap.** At `Body` level the SDK reads ahead before returning. A response whose body took 1.5 s was handed over at 1,501 ms instead of 13 ms, and
-with an attempt timeout a successful call became three sends and a failure. Chunked responses, the ASP.NET Core default for JSON, get no
-preview at all. Separately, no setting bounds a stalled successful body: with every timeout at or under 1 s, the read was still blocked at 4 s.
+- **Body logging** records what the caller reads and writes one event at the end. On dispose it cancels the read, releases the stream, and then logs from a copy taken under a lock. The event carries the
+  attempt's trace ids as explicit keys, since the span has ended by then.
+- **`ReadTimeout`.** On the asynchronous face, cancel the read. On the synchronous face, end the read from the reader's own side, with a receive timeout in the stream filter the SDK
+  already installs. Never dispose a response under a read that is still running. Over a borrowed `HttpClient` the synchronous limit cannot be kept, and the documentation says so.
+- **Metrics.** The two instruments that duplicate `System.Net.Http` are the only two the SDK has. Replace them with one operation duration that carries attempts and outcome, so the
+  meter does not end up empty.
+- **One error classification** serves spans, metrics and logs, and one line is logged per retry.
 
-**Shape.** Record the bytes as the caller reads them, for every body, and write one `http.response.body` event at the end or on dispose. It must carry the
-attempt's trace ids, because it fires in the caller's context. Add `ReadTimeout` (idle, 100 s by default, off for quiet event streams) to
-the transport options and to `RequestOptions`, using `Timeout.InfiniteTimeSpan` for "none" per call.
+### G. The public surface (medium value, M)
 
-With it, settle one error classification for spans, metrics and logs: caller cancel, timeout, transport failure, status. Remove the two metrics that
-duplicate `System.Net.Http`'s names, and log one line per retry.
+- **Names.** `IHttpClient` reads as an interface over `System.Net.Http.HttpClient`. Rename the two interfaces to `IHttpTransport` and `IAsyncHttpTransport`, and carry the word through the options, helpers and
+  package types. Java kept one interface with an optional method; keeping two is a .NET choice. `Request` leaves the namespace called `Request`.
+- **Handlers.** `IResponseHandler<T>` gains its synchronous member before the publish. A 2xx guard and a no-content handler can follow.
+- **DI.** `ConfigurePipeline((sp, builder) => …)`, and composition errors at host start. This is the .NET answer to a Java plugin, so it ships with C.
+- **Checks.** `EnsureSuccess` becomes `ThrowIfError`. `Build` refuses an `HttpPipeline` and names `Nest` and `Flatten`; `Nest` keeps working.
+- **Defaults.** `SetDatePolicy` leaves `CreateDefault`.
 
-### G. The public surface, once (medium value, M, mostly mechanical)
-
-- **Names.** `IHttpClient` reads as an interface over `System.Net.Http.HttpClient` and is not one. Java made the same rename: `IHttpTransport`,
-  `IAsyncHttpTransport`, `HttpClientTransport`. Put `Request`, `Response` and `Headers` in one `Dexpace.Sdk.Core.Http` namespace; today
-  `Request` lives in a namespace named `Request`, which the Framework Design Guidelines rule out.
-- **`EnsureSuccess` returns normally on a 307.** The BCL method of that name throws. Rename to `ThrowIfError`, together with a public
-  2xx guard and a no-content handler.
-- **`IResponseHandler<T>` has no synchronous member**, so generated sync methods cannot reuse it.
-- **Defaults.** Take `SetDatePolicy` out of `CreateDefault`: it overwrites a `Date` the caller signed.
-- **DI.** `ConfigurePipeline((sp, builder) => …)`, and composition errors at host start. Today a `RetryPolicy` subclass cannot be installed through DI.
-- **`Build` refuses an `HttpPipeline`** as its transport. Passing one by accident turned 3 sends into 9.
-
-Write one compiled, hand-written "generated" client first. It is the cheapest test of this surface before a generator depends on it.
-
-## Useful, and safe to leave for later
-
-- An open-enum JSON converter over `IParsable<T>`, so a new server value does not fail the document. The struct itself is generated code.
-- An allocation budget test. `CreateDefault` allocates about 3.5 KB per call over a fake transport. Write the test at today's numbers before A, C and D touch the hot path.
-- The token-cache rewrite, as a detached fetch with its own time limit and a pause after failure.
-- `TryGetError<T>`, a continuation token on `Page<T>`, response buffering under a chosen cap, a readable `HttpPipeline.ToString()`.
-- Conformance-kit cases for stalled bodies and ambient cookies, and later a suite for policy authors.
+Every new option in A, D and F also needs a configuration key or an entry on the code-only list, or a DI test fails.
 
 ## What to leave in Java
 
 | Java feature | Why not here |
 |---|---|
-| `HttpPlugin`, `requiredPlugins`, `minSdkVersion`, install scopes | An extension method on `PipelineBuilder`, a `PackageReference` and a NuGet version range do this, checked at compile and restore time. |
-| `Order.before` / `after` by string id | Stage plus insertion order was enough in every case found. |
-| One suspend engine | Driving an async engine from a sync caller is sync-over-async in .NET. The `bool async` core is the runtime's own pattern. |
-| `Monitor` and typed events | `ActivitySource`, `Meter` and `ILogger` already carry 8 of the 11 events, at no cost when nobody listens. Fill the gaps there. |
-| Metrics out of the core | `System.Diagnostics.Metrics` is in the framework. Only the duplicated instruments should go. |
-| Splitting tracing from logging | The listener and the log level already switch them separately. |
-| `call.fork`, executors, schedulers, context propagators | `Task.WhenAll`, the context's token and `ExecutionContext`. |
-| Raw JSON tree | `JsonElement` keeps number literals exactly. |
-| Four-state `JsonField` | Deferred: it belongs to a generator that does not exist yet. |
-| Push SSE parser, or the BCL `SseParser` | `Stream` is the seam. The BCL parser has no line cap and drops comment-only events. |
-| Leak detector | Deferred: with the store gone, the garbage collector reclaims a forgotten response. |
+| `HttpPlugin`, install scopes, `minSdkVersion` | An extension method on `PipelineBuilder` and a NuGet version range. |
+| `requiredPlugins` | A package reference cannot check that a policy is installed in this pipeline. A small `PipelineBuilder.Contains<T>()` can. |
+| `Order.before` / `after` by string id | Stage plus insertion order, and `InsertBefore<T>`. No case was found that needs more. |
+| One suspend engine | Driving an async engine from a sync caller is sync-over-async in .NET. The runtime itself uses the `bool async` pattern. |
+| `Monitor` and typed events | `ActivitySource`, `Meter` and `ILogger` carry 8 of the 11 events already. |
+| Tracing split from logging | The listener and the log level already switch them separately. |
+| `sendSubrequest`, `detachedSideSender` | A policy uses its continuation. A credential uses a second pipeline over the same transport; `auth.md` has to show that before the publish. |
+| `call.fork`, executors, schedulers, propagators | `Task.WhenAll`, the context's token and `ExecutionContext`. |
+| Raw JSON tree, push SSE parser | `JsonElement` and `Stream`. |
+| Four-state `JsonField`, leak detector | Deferred until a generator, or a user, asks. |
 
-**Where .NET should differ from Java on purpose,** each measured, and worth reporting to java-sdk:
+**Worth reporting to java-sdk:** removing secret query parameters by name damages a pre-signed redirect that uses the same name; and cancelling a shared token fetch when its last
+waiter leaves starves low-rate clients (0 of 10 calls served, against 9 of 10 with a detached fetch).
 
-- *Closing the previous response on a second send* breaks hedging and side requests here. Release on failure only.
-- *Cancelling a shared token fetch when its last waiter leaves* starves low-rate clients: 0 of 10 calls succeeded, against 9 of 10 with a detached fetch.
-- *Stripping secret query parameters by name* would damage a pre-signed redirect that uses the same name. Compare values.
-- *Treating an idempotency key as proof that a retry is safe* does not hold here, because `CreateDefault` stamps the key on every `POST`.
+**Different because .NET is different:** responses are released on failure only, because side requests go through the continuation here. An idempotency key does not prove that a retry
+is safe, because `CreateDefault` stamps one on every `POST`.
 
 ## Decisions for the lead
 
-1. **The specification.** This repository vendors the 645-requirement text. Java's is now 664: 119 retired, 138 added and about 200 reworded. Packages A, D, E and F
-   depart from vendored MUSTs. *Recommended:* a dated amendment table now, listing only what is adopted, and a full re-vendor once Java separates portable
-   requirements from its engine's mechanics. The coverage gate needs a small change first, because it rejects ids that appendix C does not hold. Re-vendoring now means
-   about 450 rows to re-read, many about JVM threads. It would also end the byte-identity with the Ruby and Node copies.
-2. **Re-sending a `POST` that has no idempotency key.** The default retries any request with a replayable body, as Java does (it records this as a departure from RFC 9110 in its #566). *Recommended:* require
-   an author's explicit statement that the API honours the key, for every non-idempotent method.
-3. **How much before the first publish.** *Recommended:* the defects and A to E, plus the renames in G. F and the rest of G can follow in a `0.y` minor.
-4. **Whether `HttpPipeline` stays a transport.** Java reversed this. *Recommended:* refuse it in `Build` now and decide the interface question with the golden client.
+1. **The specification (#174).** *Recommended:* one machine-readable amendment file now, and a full import once Java separates portable requirements from engine mechanics. Five gates have to learn to read it, and
+   the ledger's cap of five unmet MUSTs needs a ruling that a retired requirement does not count. These depart from vendored MUSTs:
+
+   | Work | Requirements |
+   |---|---|
+   | A | `AUTH-29`, `PIPE-17` |
+   | B | `AUTH-1`, `AUTH-2`, `AUTH-26` |
+   | D | `HTTP-34` |
+   | E | `CTX-*`, most of `RECOV-*`, `PIPE-4` |
+   | F | `BODY-22`, `BODY-23`, `BODY-28`, `OBS-36` |
+   | G | `PIPE-26` |
+   | #141, #147 | `RETRY-21` and `RECOV-24`, `AUTH-14` |
+
+2. **The trust rule.** Four rows of a permanent `Security` test assert that an unknown custom header survives a cross-origin redirect. A safe list withholds it. *Recommended:* accept the stricter rule and change that one
+   assertion. The alternative is a list of secret names, which always trails real APIs. Decide too whether a pipeline with auth and no `BaseAddress` is refused or only warned about; *recommended:* a warning.
+3. **Errors by default (#178).** `CreateDefault` returns a 4xx or 5xx as an ordinary response, so an event stream over a 401 looks empty. *Recommended:* map errors by default, with an opt-out.
+4. **Re-sending a `POST`.** The default repeats any request with a replayable body. *Recommended:* only when the operation says the API honours the key, stated on `OperationDescriptor`. It departs from
+   `RETRY-5`, so make it a change of its own.
+5. **What goes before the first publish.** *Recommended:* split by kind of change, not by package. Before: the defects, the deletions, new abstract members, removed or renamed members, changed defaults, the trust rule, and
+   metric names. After: everything purely additive. `0.1.0-alpha.1` can also be published as soon as the defects are fixed, with the breaks following in `0.2`.
 
 ## Order
 
-1. The five high-severity defects except paging, and the small ones. They are independent of every decision above.
-2. Decision 1 and the gate change, then E.
-3. The allocation budget test.
-4. A with B's type shapes, which closes the paging defect.
-5. D, then C.
-6. F.
-7. G, starting with the golden client. The renames go last, alone: about 500 files, and the 213 `file:line` citations in
-   [`deviations.md`](../../deviations.md) have to be re-derived once.
+1. The security reports, then the defects that need no ruling.
+2. A hand-written "generated" client against today's API, kept compiling through every later step. It needs two API keys, a token fetch, a pager with a link in the body, a 204, a download, an event stream, a
+   deadline on one call, and DI.
+3. Decision 1, with the gates and their self-tests. Then #141 and #147.
+4. The allocation test (#173), at today's numbers.
+5. E, starting with the store.
+6. `CreateDefaultBuilder` and options on `CreateDefault`, then A and B together.
+7. The detached token fetch, then D, then C with `ConfigurePipeline`.
+8. The renames, alone in one pull request, and the first publish.
+9. F and the additive work.
 
-## How this was checked, and what was not
+Each step becomes a phase with its own design, plan and checklist, numbered from 13: the coverage gate orders phases by number alone and would treat a new `phase1` as older than the
+MVP's. Record API changes in `PublicAPI.Unshipped.txt`, with `*REMOVED*` lines, and fold them into `Shipped` once before the tag. Ledger citations are re-derived in the pull request that moves them; there are about
+250.
 
-Six subsystem studies compared the two codebases by running programs against the Release build. A second, independent pass then tried to refute every item:
-it lowered or reshaped 46 of 116. The five high-severity defects, the redactor leak, the gaps in A, D and F and the deadlock in C were then reproduced a third time in one new program,
-over real sockets where the transport matters.
-The core suite passes on the current tree (5,684 tests, 0 failed, 2 skipped).
+## Evidence and limits
 
-Limits:
-
-- The prototypes for A and E are scratch code, not reviewed changes. A's failed 14 core tests: 7 assert on the removed store, 4 on options being passed as one instance to every page,
-  and 3 on behaviour A changes deliberately. All 316 `Security` tests passed unchanged.
-- B, D and F's shapes were not built. The read-as-you-go logging stream was, in a probe only.
-- The allocation figures come from a shared four-core container. The byte counts are stable; the timings are approximate.
-- The DNS consequence of never rotating connections follows from documented runtime behaviour and was not reproduced.
-- The Java suite was not run.
+- Six studies compared the two codebases, and a second pass tried to refute all 116 findings: 70 held and 46 changed. Six new reviewers then examined the first version of this document.
+- The defects behind #135 to #180 were reproduced in separate programs. In #150 only the setting was: its DNS effect follows from documented runtime behaviour.
+- The trust rule was run in a scratch copy. 19 of 5,684 core tests failed: 7 assert on the removed store, 4 on passing one options instance to every page, 4 are the rows in decision 2, and 4 pin behaviour that A changes on
+  purpose. `TrustedOrigins` was an internal property there, with no validation, no configuration key and no log line.
+- The store figure comes from skipping its registrations, not from deleting the types.
+- B, C, D and F are designs. Nothing in them was built, apart from a probe of the hook base class and one of the logging stream.
+- Only the core test project was run against the prototypes, not the transport, DI, conformance or AOT projects.
+- The Java test suite was not run.
