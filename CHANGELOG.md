@@ -155,6 +155,16 @@ The first publish itself is held on the lead's actions (nuget.org organisation a
   `SystemNetHttpClientOptionsTests`, `NamedClientTests`, `TransportBindingTests`), updated `docs/sdk-documentation/transport.md`,
   `docs/sdk-documentation/dependency-injection.md`, package READMEs, and re-derived `SystemNetHttpClient.cs` line citations in
   `docs/deviations.md`.
+- **Non-I/O exceptions thrown by a request body propagate unwrapped instead of being classified as retryable network failures** (#163).
+  `RequestBodyContent` now records any non-fatal exception other than `IOException` and `OperationCanceledException` thrown by
+  `RequestBody.WriteToAsync` or `RequestBody.WriteTo` (on both the direct path and the `ResendCapture` recording path) in an
+  `ExceptionDispatchInfo`. Before `SystemNetHttpClient.ExecuteAsync` and `Execute` map an `HttpRequestException` to a retryable
+  `ServiceRequestException`, `SendFailures.MatchBodyFailure` checks whether the recorded body exception appears in the native
+  exception's cause chain (cycle-safe via `ExceptionFacts.EnumerateCauses`) and rethrows it directly with its original stack trace,
+  while keeping caller cancellation, transport deadlines, genuine `IOException` failures, and `ResendCapture.RefusedResend`
+  (`TRANSPORT-18`) on their existing transport classification paths. Fixed the inaccurate `ResendCapture.RefusedResend` doc comment,
+  added wire and unit regression tests (`RequestBodyExceptionWireTests`, `SendFailuresTests`), updated `docs/sdk-documentation/transport.md`,
+  and re-derived `SendFailures.cs` and `SystemNetHttpClient.cs` line citations in `docs/deviations.md`.
 
 ### Security
 

@@ -187,8 +187,11 @@ internal sealed class ResendCapture
 
     /// <summary>
     /// The failure a refused re-send throws: an <see cref="IOException"/>, so <c>HttpClient</c> wraps it in an
-    /// <see cref="HttpRequestException"/> (it leaves most other exceptions unwrapped, which would bypass the transport's
-    /// classification), over a <see cref="StreamConsumedException"/> that names the limit and the remedy.
+    /// <see cref="HttpRequestException"/> and the transport classifies it as a <see cref="ServiceRequestException"/> rather
+    /// than a request-body bug (<c>HttpClient</c> also wraps <see cref="InvalidOperationException"/> and
+    /// <see cref="ObjectDisposedException"/> from content serialization inside <see cref="HttpRequestException"/>, while
+    /// <see cref="RequestBodyContent"/> keeps non-I/O body exceptions out of transport classification), over a
+    /// <see cref="StreamConsumedException"/> that names the limit and the remedy.
     /// </summary>
     internal IOException RefusedResend() => new(
         "The transport had to send a single-use request body again but could not replay it. Its first write did not complete or the "

@@ -2,6 +2,8 @@
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 
 using System.Net;
+using System.Runtime.ExceptionServices;
+using Dexpace.Sdk.Core.Errors;
 using Dexpace.Sdk.Core.Http.Request;
 
 namespace Dexpace.Sdk.Http.SystemNet;
@@ -20,12 +22,17 @@ internal sealed class RequestBodyContent : HttpContent
 {
     private readonly RequestBody _body;
     private readonly ResendCapture? _capture;
+    private ExceptionDispatchInfo? _bodyFailure;
 
     public RequestBodyContent(RequestBody body, ResendCapture? capture = null)
     {
         _body = body;
         _capture = capture;
     }
+
+    // #163: captures a non-I/O, non-cancellation exception thrown by the request body so SystemNetHttpClient can rethrow it
+    // unwrapped instead of turning a body bug wrapped by HttpClient into a retryable ServiceRequestException.
+    internal ExceptionDispatchInfo? BodyFailure => Volatile.Read(ref _bodyFailure);
 
     protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
         SerializeToStreamAsync(stream, context, CancellationToken.None);
@@ -35,10 +42,11 @@ internal sealed class RequestBodyContent : HttpContent
         TransportContext? context,
         CancellationToken cancellationToken)
     {
+        Volatile.Write(ref _bodyFailure, null);
         switch (_capture?.Begin())
         {
             case null:
-                await _body.WriteToAsync(stream, cancellationToken).ConfigureAwait(false);
+                await WriteBodyAsync(stream, cancellationToken).ConfigureAwait(false);
                 break;
             case CaptureAction.Record:
                 await RecordAsync(stream, cancellationToken).ConfigureAwait(false);
@@ -55,10 +63,11 @@ internal sealed class RequestBodyContent : HttpContent
     // the body's own WriteTo, so a single-use body is written once and nothing blocks on an asynchronous write.
     protected override void SerializeToStream(Stream stream, TransportContext? context, CancellationToken cancellationToken)
     {
+        Volatile.Write(ref _bodyFailure, null);
         switch (_capture?.Begin())
         {
             case null:
-                _body.WriteTo(stream, cancellationToken);
+                WriteBody(stream, cancellationToken);
                 break;
             case CaptureAction.Record:
                 Record(stream, cancellationToken);
@@ -94,6 +103,32 @@ internal sealed class RequestBodyContent : HttpContent
         base.Dispose(disposing);
     }
 
+    private async Task WriteBodyAsync(Stream stream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _body.WriteToAsync(stream, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (!ExceptionFacts.IsFatal(ex) && ex is not IOException and not OperationCanceledException)
+        {
+            Volatile.Write(ref _bodyFailure, ExceptionDispatchInfo.Capture(ex));
+            throw;
+        }
+    }
+
+    private void WriteBody(Stream stream, CancellationToken cancellationToken)
+    {
+        try
+        {
+            _body.WriteTo(stream, cancellationToken);
+        }
+        catch (Exception ex) when (!ExceptionFacts.IsFatal(ex) && ex is not IOException and not OperationCanceledException)
+        {
+            Volatile.Write(ref _bodyFailure, ExceptionDispatchInfo.Capture(ex));
+            throw;
+        }
+    }
+
     private async Task RecordAsync(Stream stream, CancellationToken cancellationToken)
     {
         var tee = new CapturingStream(stream, _capture!);
@@ -101,7 +136,7 @@ internal sealed class RequestBodyContent : HttpContent
         {
             try
             {
-                await _body.WriteToAsync(tee, cancellationToken).ConfigureAwait(false);
+                await WriteBodyAsync(tee, cancellationToken).ConfigureAwait(false);
             }
             catch
             {
@@ -118,7 +153,7 @@ internal sealed class RequestBodyContent : HttpContent
         using var tee = new CapturingStream(stream, _capture!);
         try
         {
-            _body.WriteTo(tee, cancellationToken);
+            WriteBody(tee, cancellationToken);
         }
         catch
         {
