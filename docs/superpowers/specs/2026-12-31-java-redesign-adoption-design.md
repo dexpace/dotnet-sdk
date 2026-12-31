@@ -30,25 +30,26 @@ version was wrong in these places:
 - **`AuthScheme` cannot be a struct.** The first version cited `Method` as precedent; `Method` is a `sealed record`, and the design rules a struct out.
   Package B also gave a named scheme nowhere to keep its credential.
 - **"Overall" stopped at the headers.** A typed call could still hang on its body.
-- **Bounding a synchronous read by disposing the response is harmful.** It can disturb the next request on the connection. Package F says what to do instead.
+- **Bounding a synchronous read by disposing the response is harmful.** The next request on the connection can lose its response to the old reader (#181). Package F says what to do instead.
 - **The order contradicted itself.** Some "independent" fixes need a specification ruling, and the test client that should shape the API came last.
 - **Several numbers were wrong:** the size of package E, the count of ledger citations, and the list of packages that depart from the specification.
 
 ## Tracked work
 
-The defects and gaps are filed as #135 to #180. Each names the revision, a reproduction and the observed result. Seven further reports concern
-security. [`SECURITY.md`](../../../SECURITY.md) keeps those out of public issues, so they are not described here. They come first.
+The defects and gaps are filed as #135 to #187. Each names the revision, a reproduction and the observed result. #181 to #187 carry the `security` label and come first.
+The lead chose to file those publicly, as #17 and #18 were, because nothing is published.
 
 | Package | Issues |
 |---|---|
-| A. Trust boundary | #164, #180, and part of the security reports |
-| B. Authentication | #144, #145, #146, #147, #168 |
+| A. Trust boundary | #164, #180, **#183**, **#186** |
+| B. Authentication | #144, #145, #146, #147, #168, **#187** |
 | C. Policy contract | #137, #153, #156, #158 |
 | D. Options and deadlines | #138 to #143, #162, #166, #176, #177, #179 |
 | E. Deletions | #135 |
-| F. Bodies and telemetry | #136, #148, #149, #159, #163, #165, #167 |
+| F. Bodies and telemetry | #136, #148, #149, #159, #163, #165, #167, **#181**, **#185** |
 | G. Public surface | #150, #151, #152, #154, #155, #157, #160, #161, #169, #170, #171, #172, #175, #178 |
 | Process | #173, #174 |
+| No package: fix at once | **#182**, **#184** |
 
 ## The packages
 
@@ -81,7 +82,7 @@ var options = new DexpaceClientOptions
   leave and return, and headers a caller sends on purpose.
 - **Still exposed in 3.** A page fetcher when `BaseAddress` is unset; a key in the query string; and a decorator that rebuilds `RequestOptions` between two nested pipelines when neither has a
   `BaseAddress`.
-- **Out of reach.** Anything added below the terminal, by the caller's own `HttpClient`.
+- **Out of reach.** Anything added below the terminal, by the default headers or handlers of the caller's own `HttpClient` (#186).
 
 **Settle before building:**
 
@@ -101,6 +102,7 @@ Two credentials on one request, a key in the query string and signers that set s
 - **The hook returns the authorized `Request`,** and the runtime checks its origin and scheme again. Entries apply in registration order, with signers last. If any entry has no
   credential, nothing is sent.
 - **Then** the `Auth` stage accepts only `AuthorizationPolicy`. Closing it earlier would push signers to an unguarded stage.
+- **The token cache takes a partition value** from the call or the credential, so one client can serve several users (#187).
 - **A query-string key** follows A, because the runtime has to remember the value it added and remove that value for other hosts.
 
 Write the complete `PublicAPI` diff before approving this package. Land the types and the stamping together: a requirement type whose main feature fails at run time is worse than one added
@@ -165,7 +167,7 @@ effective attempt value and clears the overall one, because two layers arming th
 - **Body logging** records what the caller reads and writes one event at the end. On dispose it cancels the read, releases the stream, and then logs from a copy taken under a lock. The event carries the
   attempt's trace ids as explicit keys, since the span has ended by then.
 - **`ReadTimeout`.** On the asynchronous face, cancel the read. On the synchronous face, end the read from the reader's own side, with a receive timeout in the stream filter the SDK
-  already installs. Never dispose a response under a read that is still running. Over a borrowed `HttpClient` the synchronous limit cannot be kept, and the documentation says so.
+  already installs. Never dispose a response under a read that is still running (#181). Over a borrowed `HttpClient` the synchronous limit cannot be kept, and the documentation says so.
 - **Metrics.** The two instruments that duplicate `System.Net.Http` are the only two the SDK has. Replace them with one operation duration that carries attempts and outcome, so the
   meter does not end up empty.
 - **One error classification** serves spans, metrics and logs, and one line is logged per retry.
@@ -227,7 +229,7 @@ is safe, because `CreateDefault` stamps one on every `POST`.
 
 ## Order
 
-1. The security reports, then the defects that need no ruling.
+1. #181, #182, #184, #185 and #186, then the other defects that need no ruling. #183 is closed by package A; until B lands, document the limit in #187.
 2. A hand-written "generated" client against today's API, kept compiling through every later step. It needs two API keys, a token fetch, a pager with a link in the body, a 204, a download, an event stream, a
    deadline on one call, and DI.
 3. Decision 1, with the gates and their self-tests. Then #141 and #147.
@@ -245,7 +247,7 @@ MVP's. Record API changes in `PublicAPI.Unshipped.txt`, with `*REMOVED*` lines, 
 ## Evidence and limits
 
 - Six studies compared the two codebases, and a second pass tried to refute all 116 findings: 70 held and 46 changed. Six new reviewers then examined the first version of this document.
-- The defects behind #135 to #180 were reproduced in separate programs. In #150 only the setting was: its DNS effect follows from documented runtime behaviour.
+- The defects behind #135 to #187 were reproduced in separate programs. In #150 only the setting was: its DNS effect follows from documented runtime behaviour.
 - The trust rule was run in a scratch copy. 19 of 5,684 core tests failed: 7 assert on the removed store, 4 on passing one options instance to every page, 4 are the rows in decision 2, and 4 pin behaviour that A changes on
   purpose. `TrustedOrigins` was an internal property there, with no validation, no configuration key and no log line.
 - The store figure comes from skipping its registrations, not from deleting the types.
