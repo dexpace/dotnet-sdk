@@ -1,6 +1,7 @@
 // Copyright (c) 2026 dexpace and Omar Aljarrah.
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 
+using System.Runtime.ExceptionServices;
 using Dexpace.Sdk.Core.Errors;
 
 namespace Dexpace.Sdk.Http.SystemNet;
@@ -20,7 +21,7 @@ namespace Dexpace.Sdk.Http.SystemNet;
 /// <item><description>The transport's own deadline fired: <see cref="ServiceRequestTimeoutException"/> (retryable).</description></item>
 /// <item><description>A cancellation whose cause is a <see cref="TimeoutException"/> (a borrowed client's <c>HttpClient.Timeout</c>): <see cref="ServiceRequestTimeoutException"/>.</description></item>
 /// <item><description>Any other cancellation (<c>CancelPendingRequests</c>, the native client disposed mid-call): a new, terminal <see cref="OperationCanceledException"/>.</description></item>
-/// <item><description>A native request failure: <see cref="ServiceRequestException"/> (retryable).</description></item>
+/// <item><description>A native request failure: <see cref="ServiceRequestException"/> (retryable), unless it wraps a non-I/O, non-cancellation exception captured from <c>RequestBody.WriteTo[Async]</c> (<see cref="MatchBodyFailure"/>), which is rethrown directly (#163).</description></item>
 /// </list>
 /// <para>
 /// <b>Why row 4 keeps the native exception off <see cref="Exception.InnerException"/>.</b> The retry classifier walks the cause
@@ -42,6 +43,33 @@ internal static class SendFailures
     /// <summary>Whether <paramref name="exception"/> is one the classification covers: a cancellation or a native request failure.</summary>
     /// <param name="exception">The exception the native send threw.</param>
     internal static bool IsTransportFailure(Exception exception) => exception is OperationCanceledException or HttpRequestException;
+
+    /// <summary>
+    /// Returns <paramref name="bodyFailure"/> when <paramref name="native"/> wraps that recorded non-I/O request-body
+    /// exception so the transport can rethrow it directly instead of mapping it to <see cref="ServiceRequestException"/> (#163).
+    /// Caller cancellation, an elapsed deadline, and native cancellations take precedence so transport teardown never hides
+    /// cancellation or timeout.
+    /// </summary>
+    /// <param name="native">A failure for which <see cref="IsTransportFailure"/> is true.</param>
+    /// <param name="bodyFailure">The non-I/O, non-cancellation exception captured from <c>RequestBody.WriteTo[Async]</c>, if any.</param>
+    /// <param name="deadlineFired">Whether the transport's own per-call deadline elapsed.</param>
+    /// <param name="caller">The token the caller passed to the call.</param>
+    /// <returns><paramref name="bodyFailure"/> when it should be rethrown directly; otherwise <see langword="null"/>.</returns>
+    internal static ExceptionDispatchInfo? MatchBodyFailure(
+        Exception native,
+        ExceptionDispatchInfo? bodyFailure,
+        bool deadlineFired,
+        CancellationToken caller)
+    {
+        ArgumentNullException.ThrowIfNull(native);
+        return bodyFailure is not null
+            && !caller.IsCancellationRequested
+            && !deadlineFired
+            && native is HttpRequestException
+            && ContainsCause(native, bodyFailure.SourceException)
+            ? bodyFailure
+            : null;
+    }
 
     /// <summary>
     /// Maps <paramref name="native"/> to the exception the call fails with. Returns <paramref name="native"/> itself (rethrow it)
@@ -73,6 +101,20 @@ internal static class SendFailures
         }
 
         return new ServiceRequestException(DescribeRequestFailure(native), native);
+    }
+
+    // Cycle-safe and depth-bounded via ExceptionFacts.EnumerateCauses (XCUT-9; raw base-exception walking is banned by RS0030).
+    private static bool ContainsCause(Exception root, Exception target)
+    {
+        foreach (var cause in ExceptionFacts.EnumerateCauses(root))
+        {
+            if (ReferenceEquals(cause, target))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     // The message follows what the runtime says happened (XCUT-4, phase 11): "could not be sent" only for a failure that stopped the request leaving

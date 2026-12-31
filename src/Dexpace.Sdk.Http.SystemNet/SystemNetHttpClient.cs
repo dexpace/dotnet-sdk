@@ -424,6 +424,7 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
 
         // The handler rewrites message.RequestUri in place when it follows a redirect, so keep what was sent.
         var sentUri = message.RequestUri!;
+        var bodyContent = message.Content as RequestBodyContent;
         HttpResponseMessage native;
         using (var deadline = CallDeadline.Start(CallDeadline.Effective(options, _settings.Timeout), _settings.TimeProvider, cancellationToken))
         {
@@ -435,6 +436,11 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
             }
             catch (Exception ex) when (SendFailures.IsTransportFailure(ex))
             {
+                if (SendFailures.MatchBodyFailure(ex, bodyContent?.BodyFailure, deadline.Fired, cancellationToken) is { } bodyFailure)
+                {
+                    bodyFailure.Throw();
+                }
+
                 var mapped = SendFailures.Map(ex, deadline.Fired, cancellationToken);
                 if (ReferenceEquals(mapped, ex))
                 {
@@ -490,6 +496,7 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
         using var message = _mapper.Map(request);
 
         var sentUri = message.RequestUri!;
+        var bodyContent = message.Content as RequestBodyContent;
         HttpResponseMessage native;
         using (var deadline = CallDeadline.Start(CallDeadline.Effective(options, _settings.Timeout), _settings.TimeProvider, cancellationToken))
         {
@@ -499,6 +506,11 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
             }
             catch (Exception ex) when (SendFailures.IsTransportFailure(ex))
             {
+                if (SendFailures.MatchBodyFailure(ex, bodyContent?.BodyFailure, deadline.Fired, cancellationToken) is { } bodyFailure)
+                {
+                    bodyFailure.Throw();
+                }
+
                 var mapped = SendFailures.Map(ex, deadline.Fired, cancellationToken);
                 if (ReferenceEquals(mapped, ex))
                 {

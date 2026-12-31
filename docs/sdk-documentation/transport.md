@@ -180,7 +180,7 @@ One helper classifies every native failure, on both faces, state first and the s
 | 3 | a cancellation whose cause is a `TimeoutException` (a borrowed client's `HttpClient.Timeout`) | `ServiceRequestTimeoutException` | `TRANSPORT-4` |
 | 4 | any other cancellation: `CancelPendingRequests`, the native client or this transport disposed mid-call | a **new, terminal** `OperationCanceledException` with the native exception on its `ExceptionTrail`, **not** its `InnerException` | `TRANSPORT-8` |
 | 5 | a native request failure (`HttpRequestException`) | `ServiceRequestException` (retryable), the native exception as its cause; it is an `IOException`, not an `SdkException` (phase 11) | `TRANSPORT-20` |
-| – | `ObjectDisposedException`, `NotSupportedException`, anything else | propagates unwrapped: a configuration error or a defect, not a transport failure | |
+| – | `ObjectDisposedException`, `NotSupportedException`, non-I/O `RequestBody` exceptions, anything else | propagates unwrapped (including when `HttpClient` wraps a `RequestBody.WriteTo[Async]` defect such as `InvalidOperationException` or `ObjectDisposedException` inside `HttpRequestException`): a configuration error or a defect, not a transport failure | |
 
 Row 1 comes first, so a call the caller cancelled is cancelled even if its deadline also fired. Row 4 keeps the native exception off
 `InnerException` on purpose: the retry classifier walks the cause chain and calls any `IOException` in it retryable, and the runtime's

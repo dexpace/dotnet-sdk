@@ -1,6 +1,7 @@
 // Copyright (c) 2026 dexpace and Omar Aljarrah.
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 
+using System.Runtime.ExceptionServices;
 using Dexpace.Sdk.Core.Errors;
 using Xunit;
 
@@ -232,5 +233,33 @@ public sealed class SendFailuresTests
             Assert.DoesNotContain("secret.test", mapped.Message, StringComparison.Ordinal);
             Assert.DoesNotContain("Bearer", mapped.Message, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void MatchBodyFailure_returns_the_captured_failure_when_present_in_an_HttpRequestException_cause_chain()
+    {
+        var bodyException = new InvalidOperationException("body bug");
+        var captured = ExceptionDispatchInfo.Capture(bodyException);
+        var direct = new HttpRequestException("copy failed", bodyException);
+        var nested = new HttpRequestException("copy failed", new IOException("wrapper", bodyException));
+
+        Assert.Same(captured, SendFailures.MatchBodyFailure(direct, captured, deadlineFired: false, CancellationToken.None));
+        Assert.Same(captured, SendFailures.MatchBodyFailure(nested, captured, deadlineFired: false, CancellationToken.None));
+    }
+
+    [Fact]
+    public void MatchBodyFailure_ignores_missing_unrelated_or_preempted_failures()
+    {
+        var bodyException = new InvalidOperationException("body bug");
+        var captured = ExceptionDispatchInfo.Capture(bodyException);
+        var wrapped = new HttpRequestException("copy failed", bodyException);
+        var unrelated = new HttpRequestException("copy failed", new InvalidOperationException("body bug"));
+        var cancelledNative = new TaskCanceledException("cancelled", bodyException);
+
+        Assert.Null(SendFailures.MatchBodyFailure(wrapped, bodyFailure: null, deadlineFired: false, CancellationToken.None));
+        Assert.Null(SendFailures.MatchBodyFailure(unrelated, captured, deadlineFired: false, CancellationToken.None));
+        Assert.Null(SendFailures.MatchBodyFailure(wrapped, captured, deadlineFired: true, CancellationToken.None));
+        Assert.Null(SendFailures.MatchBodyFailure(wrapped, captured, deadlineFired: false, Signalled()));
+        Assert.Null(SendFailures.MatchBodyFailure(cancelledNative, captured, deadlineFired: false, CancellationToken.None));
     }
 }
