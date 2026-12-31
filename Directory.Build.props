@@ -21,6 +21,10 @@
     <AnalysisLevel>latest-recommended</AnalysisLevel>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <Deterministic>true</Deterministic>
+    <!-- NFR-12: the zip-entry timestamps of a .nupkg/.snupkg come from SOURCE_DATE_EPOCH when it is set (reproducible-pack.sh sets it to the
+         commit time). The pack targets of SDK 10.0.401 defaulted DeterministicTimestamp to it; those of 10.0.405 default it to false and
+         ignore the variable, so the packs carried wall-clock entry times and differed run to run. Set here, it holds on any SDK patch. -->
+    <DeterministicTimestamp Condition="'$(DeterministicTimestamp)' == '' and '$(SOURCE_DATE_EPOCH)' != ''">$(SOURCE_DATE_EPOCH)</DeterministicTimestamp>
   </PropertyGroup>
 
   <PropertyGroup Label="Analyzers">

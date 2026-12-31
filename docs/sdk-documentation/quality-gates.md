@@ -111,8 +111,11 @@ A gate that is a test is run by name and seen to fail by breaking the line it pi
   zero tests is a failed command. Run suites through `dotnet test`, not `dotnet run`: `Directory.Build.targets` supplies the coverlet file prefix, which xUnit's own runner rejects.
 - **Lock files are committed.** After changing `Directory.Packages.props` or a reference, run `dotnet restore` on **both** solutions and commit every `packages.lock.json` that moved. `DexpaceToolchainPackVersion`
   moves with `global.json`.
-- **The pinned SDK is part of the input.** `global.json` pins `10.0.401` with `rollForward: latestPatch`, so a machine with a newer patch installed would pack with it. The reproducible-pack script writes a
-  job-local `global.json` with `"rollForward": "disable"` into each checkout and fails naming both versions when `dotnet --version` is not the pinned one.
+- **The pinned SDK is part of the input.** `global.json` pins `10.0.405` with `rollForward: latestPatch`, so a machine with a newer patch installed would pack with it. The reproducible-pack script writes a
+  job-local `global.json` with `"rollForward": "disable"` into each checkout and fails naming both versions when `dotnet --version` is not the pinned one. The two jobs that run it (`reproducible
+  packages` in `ci.yml`, the build job of `release.yml`) install the pinned version itself, read from `global.json`: `setup-dotnet`'s `global-json-file` input resolves `latestPatch` to the feature band's
+  newest patch and never installs the pinned one. The pin is not free to stay behind either: the AOT smoke consumer has no lock file, so its NativeAOT packs are the SDK's bundled ones, and an advisory on
+  them fails its restore under `NuGetAudit` (`10.0.401`'s `10.0.12` packs, GHSA-p3jp-9v83-76w9).
 - **Core's dependency rule is exact.** A new runtime `PackageReference` in `Dexpace.Sdk.Core` fails gate 7; model a third-party need behind an interface and implement it in an adapter. The logging abstractions
   are a recorded deviation (design §10), and nothing else joins them.
 - **The probe is a hand-run gate.** `dotnet run --project .claude/skills/housekeeping/src -- probe` reads the documentation for drift (stale counts, broken links, a README missing from a package, a

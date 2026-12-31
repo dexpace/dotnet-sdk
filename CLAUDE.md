@@ -50,7 +50,7 @@ dotnet run --project .claude/skills/housekeeping/src -- fences          # every 
 scripts/knowledge verify-structure
 ```
 
-The .NET SDK is pinned in `global.json` (`10.0.401`, `rollForward: latestPatch`). Every project — libraries,
+The .NET SDK is pinned in `global.json` (`10.0.405`, `rollForward: latestPatch`). Every project — libraries,
 tests and tools — targets **`net10.0` only**, set once in `Directory.Build.props` (roadmap decision D1).
 
 ## Conventions (enforced — match these when adding code)
