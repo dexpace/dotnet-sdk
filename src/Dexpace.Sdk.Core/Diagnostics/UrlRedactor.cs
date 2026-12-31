@@ -110,7 +110,8 @@ public sealed class UrlRedactor
     /// <param name="url">The URL text to redact.</param>
     /// <returns>
     /// The redacted URL, or <c>[malformed url]</c> when <paramref name="url"/> is not a well-formed URI reference
-    /// (for example, it contains whitespace or control characters, or its authority does not parse).
+    /// (for example, it contains whitespace or control characters, its authority does not parse, or it carries a
+    /// scheme prefix without a <c>//</c> authority where credentials could sit).
     /// </returns>
     public string Redact(string url)
     {
@@ -131,9 +132,10 @@ public sealed class UrlRedactor
     /// <returns>
     /// The redacted value. A value that starts with a URI scheme and parses is redacted exactly like a request URL
     /// (<see cref="Redact(Uri)"/>). Anything else keeps its text up to the first <c>?</c> or <c>#</c>, has every
-    /// <c>//authority</c> userinfo replaced with <c>***:***@</c>, and gains a trailing <c>?***</c> when a query or fragment
-    /// was cut. The method is total and, unlike <see cref="Redact(string)"/>, never returns the malformed-URL sentinel: a
-    /// header value a reader cannot see the path of is a useless log line.
+    /// <c>//authority</c> userinfo and any authority-less scheme-prefixed credential replaced with <c>***:***@</c>,
+    /// and gains a trailing <c>?***</c> when a query or fragment was cut. The method is total and, unlike
+    /// <see cref="Redact(string)"/>, never returns the malformed-URL sentinel: a header value a reader cannot see the
+    /// path of is a useless log line.
     /// </returns>
     /// <exception cref="ArgumentNullException"><paramref name="value"/> is <see langword="null"/>.</exception>
     /// <remarks>
@@ -172,13 +174,13 @@ public sealed class UrlRedactor
     }
 
     // The route for a value the parser did not take: cut at the first '?' or '#', then mask the userinfo of every
-    // "//authority" in what is left; either slash may be a backslash, as System.Uri reads it (OBS-11 is unconditional
-    // and overrides OBS-16's "verbatim").
+    // "//authority" (either slash may be a backslash, as System.Uri reads it) and any authority-less scheme-prefixed
+    // credential in what is left (OBS-11 is unconditional and overrides OBS-16's "verbatim").
     private static string RedactBySurgery(string value)
     {
         var cut = value.AsSpan().IndexOfAny('?', '#');
         var head = cut < 0 ? value : value[..cut];
-        var masked = MaskEveryAuthority(head);
+        var masked = MaskAuthoritylessScheme(MaskEveryAuthority(head));
         return cut < 0 ? masked : masked + RelativeMarker;
     }
 
@@ -216,12 +218,143 @@ public sealed class UrlRedactor
         return builder is null ? text : builder.Append(text, copiedTo, text.Length - copiedTo).ToString();
     }
 
+    private static string MaskAuthoritylessScheme(string text)
+    {
+        var colon = LeadingSchemeEnd(text, out var schemeStart);
+        if (colon < 0)
+        {
+            return text;
+        }
+
+        var afterColon = colon + 1;
+        if (afterColon >= text.Length)
+        {
+            return text;
+        }
+
+        // Two leading slashes/backslashes open an authority already handled by MaskEveryAuthority (including an empty
+        // authority such as "http:///user:secret@h/p", which keeps its path).
+        var singleSlash = text[afterColon] is '/' or '\\';
+        if (singleSlash && afterColon + 1 < text.Length && text[afterColon + 1] is '/' or '\\')
+        {
+            return text;
+        }
+
+        var credStart = singleSlash ? afterColon + 1 : afterColon;
+        var segEnd = credStart;
+        while (segEnd < text.Length && text[segEnd] is not ('/' or '\\'))
+        {
+            segEnd++;
+        }
+
+        var at = text.AsSpan(credStart, segEnd - credStart).LastIndexOf('@');
+        if (at < 0)
+        {
+            return text;
+        }
+
+        // A single-slash scheme ("https:/u:p@h", "foo:/u@h") or a zero-slash scheme that either expects an authority
+        // ("https:u@h", "ftp:u:p@h") or carries a "user:pass@" colon ("foo:u:p@h", "mailto:u:p@h") masks up to '@'.
+        // A bare "user:secret@h/p" (no slash, non-authority scheme, no second ':') stays untouched per the header vectors.
+        var scheme = text.AsSpan(schemeStart, colon - schemeStart);
+        var beforeAt = text.AsSpan(credStart, at);
+        if (!singleSlash && !beforeAt.Contains(':') && !IsAuthorityScheme(scheme))
+        {
+            return text;
+        }
+
+        return string.Concat(text.AsSpan(0, credStart), RedactedUserInfo, text.AsSpan(credStart + at + 1));
+    }
+
+    private static bool IsAuthorityScheme(ReadOnlySpan<char> scheme)
+    {
+        if (scheme.IndexOfAny('\t', '\r', '\n') < 0)
+        {
+            return MatchesAuthorityScheme(scheme);
+        }
+
+        Span<char> clean = stackalloc char[16];
+        var len = 0;
+        foreach (var c in scheme)
+        {
+            if (c is '\t' or '\r' or '\n')
+            {
+                continue;
+            }
+
+            if (len == clean.Length)
+            {
+                return false;
+            }
+
+            clean[len++] = c;
+        }
+
+        return MatchesAuthorityScheme(clean[..len]);
+    }
+
+    private static bool MatchesAuthorityScheme(ReadOnlySpan<char> scheme) =>
+        scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("https", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("ftp", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("ftps", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("ws", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("wss", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("file", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("gopher", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("ldap", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("ldaps", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("news", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("nntp", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("rtsp", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("sftp", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("ssh", StringComparison.OrdinalIgnoreCase)
+        || scheme.Equals("telnet", StringComparison.OrdinalIgnoreCase);
+
+    // Scans a leading RFC 3986 scheme prefix ("scheme:"), skipping leading whitespace/control characters and ignoring
+    // embedded HTAB/CR/LF just as System.Uri does. Returns the index of ':', or -1.
+    internal static int LeadingSchemeEnd(ReadOnlySpan<char> text, out int schemeStart)
+    {
+        var i = 0;
+        while (i < text.Length && (text[i] <= ' ' || char.IsWhiteSpace(text[i])))
+        {
+            i++;
+        }
+
+        schemeStart = i;
+        if (i >= text.Length || !char.IsAsciiLetter(text[i]))
+        {
+            return -1;
+        }
+
+        for (i++; i < text.Length; i++)
+        {
+            var c = text[i];
+            if (c == ':')
+            {
+                return i;
+            }
+
+            if (c is '\t' or '\r' or '\n')
+            {
+                continue;
+            }
+
+            if (!char.IsAsciiLetterOrDigit(c) && c is not ('+' or '-' or '.'))
+            {
+                return -1;
+            }
+        }
+
+        return -1;
+    }
+
     // RFC 3986 scheme = ALPHA *( ALPHA / DIGIT / "+" / "-" / "." ) ":".
-    private static bool HasSchemePrefix(string text)
+    private static int SchemeEnd(ReadOnlySpan<char> text)
     {
         if (text.Length == 0 || !char.IsAsciiLetter(text[0]))
         {
-            return false;
+            return -1;
         }
 
         for (var i = 1; i < text.Length; i++)
@@ -229,24 +362,29 @@ public sealed class UrlRedactor
             var c = text[i];
             if (c == ':')
             {
-                return true;
+                return i;
             }
 
             if (!char.IsAsciiLetterOrDigit(c) && c is not ('+' or '-' or '.'))
             {
-                return false;
+                return -1;
             }
         }
 
-        return false;
+        return -1;
     }
+
+    private static bool HasSchemePrefix(ReadOnlySpan<char> text) => SchemeEnd(text) >= 0;
 
     private string RedactParsed(Uri uri)
     {
         var original = uri.OriginalString;
         if (IsVerbatimSafe(original))
         {
-            var redacted = RedactText(original, out var maskedUserInfo);
+            if (!TryRedactText(original, uri.IsAbsoluteUri, out var redacted, out var maskedUserInfo))
+            {
+                return MalformedUrl;
+            }
 
             // Defence in depth: should System.Uri ever report authority userinfo that the text scan did not find, the
             // parsed form below decides. No input reaching this branch is known to do so.
@@ -272,8 +410,10 @@ public sealed class UrlRedactor
             return MalformedUrl;
         }
 
-        var canonical = RedactText(absolute, out var masked);
-        return masked || !HasAuthorityUserInfo(uri) ? canonical : MalformedUrl;
+        return TryRedactText(absolute, isAbsoluteUri: true, out var canonical, out var masked)
+            && (masked || !HasAuthorityUserInfo(uri))
+            ? canonical
+            : MalformedUrl;
     }
 
     // A '?' before the first '#': the query delimiter. One inside the fragment is not (OBS-14).
@@ -304,8 +444,9 @@ public sealed class UrlRedactor
         return true;
     }
 
-    // Splits at the first '#', then at the first '?' before it, and rebuilds from the untouched pieces.
-    private string RedactText(string text, out bool maskedUserInfo)
+    // Splits at the first '#', then at the first '?' before it, and rebuilds from the untouched pieces. Returns false
+    // when an authority-less scheme-prefixed URI must fail closed to the malformed-URL sentinel.
+    private bool TryRedactText(string text, bool isAbsoluteUri, out string redacted, out bool maskedUserInfo)
     {
         var hash = text.IndexOf('#', StringComparison.Ordinal);
         var head = hash < 0 ? text : text[..hash];
@@ -314,6 +455,13 @@ public sealed class UrlRedactor
         var question = head.IndexOf('?', StringComparison.Ordinal);
         var beforeQuery = question < 0 ? head : head[..question];
         var query = question < 0 ? null : head[(question + 1)..];
+
+        if (IsMalformedAuthoritylessScheme(beforeQuery, isAbsoluteUri))
+        {
+            redacted = MalformedUrl;
+            maskedUserInfo = false;
+            return false;
+        }
 
         var builder = new StringBuilder(text.Length + 16);
         maskedUserInfo = AppendMaskingUserInfo(builder, beforeQuery);
@@ -337,7 +485,47 @@ public sealed class UrlRedactor
             }
         }
 
-        return builder.ToString();
+        redacted = builder.ToString();
+        return true;
+    }
+
+    // An authority-less scheme-prefixed URI ("https:/u:p@h", "https:u:p@h", "foo:u:p@h") has no "//" delimiter for
+    // AuthorityStart to find. Fail closed whenever System.Uri could not parse it as an absolute URI (hierarchical
+    // schemes missing "//"), or whenever an opaque part carries '@' outside a plain "mailto:local@domain" address.
+    private static bool IsMalformedAuthoritylessScheme(string beforeQuery, bool isAbsoluteUri)
+    {
+        if (AuthorityStart(beforeQuery) >= 0)
+        {
+            return false;
+        }
+
+        var schemeEnd = SchemeEnd(beforeQuery);
+        if (schemeEnd < 0)
+        {
+            return false;
+        }
+
+        if (!isAbsoluteUri)
+        {
+            return true;
+        }
+
+        var at = beforeQuery.LastIndexOf('@');
+        if (at < 0)
+        {
+            return false;
+        }
+
+        // Keep plain "mailto:local@domain" addresses verbatim (OBS-14), while still failing closed on
+        // "mailto:user:password@domain" or "mailto:/user@domain".
+        var scheme = beforeQuery.AsSpan(0, schemeEnd);
+        if (!scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var localPart = beforeQuery.AsSpan(schemeEnd + 1, at - schemeEnd - 1);
+        return localPart.StartsWith("/") || localPart.Contains(':') || localPart.Contains('@');
     }
 
     // Appends scheme, authority and path verbatim, except an authority's userinfo, which becomes "***:***@".

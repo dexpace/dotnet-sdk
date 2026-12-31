@@ -95,10 +95,24 @@ internal sealed class SuccessDeserializingHandler<T>(ISerde serde) : IResponseHa
             response.Headers.Get("Location"),
             response.Request.Url);
 
-    // The same location resolution the redirect policy uses, but total and redacting: nothing here may throw or leak. It takes the
-    // raw header value: the caller makes the redacted result one line, never the other way round (see the class remarks).
-    private static string RedactLocation(string location, Uri requestUrl) =>
-        Uri.TryCreate(requestUrl, location, out var resolved) ? UrlRedactor.Default.Redact(resolved) : Unparseable;
+    // The same location resolution the redirect policy uses, but total and redacting: nothing here may throw or leak.
+    // A value carrying a scheme prefix (even with leading whitespace or embedded HTAB/CR/LF that System.Uri strips)
+    // is never resolved relatively against requestUrl (RFC 3986 section 5.2.2 would turn a same-scheme authority-less
+    // "https:/user:pw@h/x" into "https://base/user:pw@h/x", moving credentials into the path). It takes the raw header
+    // value: the caller makes the redacted result one line, never the other way round (see the class remarks).
+    private static string RedactLocation(string location, Uri requestUrl)
+    {
+        if (UrlRedactor.LeadingSchemeEnd(location, out _) >= 0)
+        {
+            return Uri.TryCreate(location, UriKind.Absolute, out var absolute)
+                ? UrlRedactor.Default.Redact(absolute)
+                : Unparseable;
+        }
+
+        return Uri.TryCreate(requestUrl, location, out var resolved)
+            ? UrlRedactor.Default.Redact(resolved)
+            : Unparseable;
+    }
 
     // A control character (CR, LF, HTAB and the rest) would split or garble a log line; headers cannot deliver CR or LF, so
     // this is defensive for the first two and a real rule for HTAB.

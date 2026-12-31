@@ -88,8 +88,10 @@ and `referer`. Their values go through `UrlRedactor.RedactHeaderValue` before an
 asynchronous path alike (one policy body serves both).
 
 **The URL is always redacted** (`OBS-11`-`OBS-15`): userinfo becomes `***:***@`, and every query and fragment value becomes `***`
-unless its name is in `AllowedQueryParameters` (default exactly `api-version`, case-insensitive). The same redacted string is
-the `url.full` span tag, so a span and a log line about one attempt cannot disagree (P5b-10).
+unless its name is in `AllowedQueryParameters` (default exactly `api-version`, case-insensitive). An authority-less scheme-prefixed
+URL (such as `https:/user:pw@h/x`, `https:user:pw@h/x` or `foo:user:pw@h/x`) fails closed to `[malformed url]` rather than passing
+credentials through verbatim, while plain `mailto:local@domain` addresses and relative paths carrying `@` are preserved. The same
+redacted string is the `url.full` span tag, so a span and a log line about one attempt cannot disagree (P5b-10).
 
 **`UrlRedactor.RedactHeaderValue(string)`** is public because callers need it for their own headers:
 
@@ -100,6 +102,7 @@ the `url.full` span tag, so a span and a log line about one attempt cannot disag
 | `/static/path`, `//h:8443/x` | unchanged |
 | `//user:secret@h/x` | `//***:***@h/x` (userinfo is masked on every route, `OBS-11`) |
 | `http://user:secret@h/p x` | `http://***:***@h/p x` (an unparseable value is cut by text surgery, never the sentinel) |
+| `https:/user:secret@h/x`, `https:user:secret@h/x` | `https:/***:***@h/x`, `https:***:***@h/x` (authority-less scheme-prefixed credentials are masked by surgery, never the sentinel) |
 
 The method is total, never throws except for a `null` argument, and never returns `[malformed url]`. "Absolute" is decided by a
 scheme prefix in the text, not by `Uri.IsAbsoluteUri`, which on Unix reads `/cb?code=x` as a `file:` URI.
