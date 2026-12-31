@@ -31,6 +31,36 @@ public sealed record DictHolder(Dictionary<string, Tristate<string>> Map);
 /// <summary>An array of Tristate values: an Absent element degrades to <c>null</c> and indices never shift (SERDE-20).</summary>
 public sealed record ArrayHolder(Tristate<string>[] Items);
 
+/// <summary>An array of integer Tristate values, for JSON path reporting inside arrays (#160).</summary>
+public sealed record IntArrayHolder(Tristate<int>[] Items);
+
+/// <summary>A dictionary of integer Tristate values, for JSON path reporting inside dictionaries (#160).</summary>
+public sealed record IntDictHolder(Dictionary<string, Tristate<int>> Map);
+
+/// <summary>Base type for verifying fallback when the element converter is contravariant rather than <c>JsonConverter&lt;T&gt;</c> (#160).</summary>
+public abstract class BasePayload
+{
+    public string Tag { get; init; } = string.Empty;
+}
+
+/// <summary>Derived element type handled by a contravariant <see cref="JsonConverter{T}"/> of <see cref="BasePayload"/> (#160).</summary>
+public sealed class DerivedPayload : BasePayload;
+
+/// <summary>Holds a <see cref="Tristate{T}"/> whose element converter is a <c>JsonConverter&lt;BasePayload&gt;</c> (#160).</summary>
+public sealed record ContravariantHolder(Tristate<DerivedPayload> Item);
+
+/// <summary>A contravariant converter that accepts <see cref="DerivedPayload"/> via <see cref="BasePayload"/> (#160).</summary>
+public sealed class ContravariantBasePayloadConverter : JsonConverter<BasePayload>
+{
+    public override bool CanConvert(Type typeToConvert) => typeof(BasePayload).IsAssignableFrom(typeToConvert);
+
+    public override BasePayload Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        new DerivedPayload { Tag = reader.GetString() ?? string.Empty };
+
+    public override void Write(Utf8JsonWriter writer, BasePayload value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value.Tag);
+}
+
 /// <summary>A non-nullable member, for <c>RespectNullableAnnotations</c>.</summary>
 public sealed record NonNullable(string Required);
 
@@ -69,6 +99,10 @@ public sealed class NullReturningQuirkyConverter : JsonConverter<Quirky>
 [JsonSerializable(typeof(Shaped))]
 [JsonSerializable(typeof(DictHolder))]
 [JsonSerializable(typeof(ArrayHolder))]
+[JsonSerializable(typeof(IntArrayHolder))]
+[JsonSerializable(typeof(IntDictHolder))]
+[JsonSerializable(typeof(ContravariantHolder))]
+[JsonSerializable(typeof(DerivedPayload))]
 [JsonSerializable(typeof(NonNullable))]
 [JsonSerializable(typeof(EmptyName))]
 [JsonSerializable(typeof(QuirkHolder))]
@@ -81,8 +115,11 @@ public sealed class NullReturningQuirkyConverter : JsonConverter<Quirky>
 [JsonSerializable(typeof(Tristate<List<Widget>>))]
 [JsonSerializable(typeof(Tristate<WidgetPatch>))]
 [JsonSerializable(typeof(Tristate<Quirky>))]
+[JsonSerializable(typeof(Tristate<DerivedPayload>))]
 [JsonSerializable(typeof(Tristate<string>[]))]
+[JsonSerializable(typeof(Tristate<int>[]))]
 [JsonSerializable(typeof(Dictionary<string, Tristate<string>>))]
+[JsonSerializable(typeof(Dictionary<string, Tristate<int>>))]
 internal sealed partial class TristateTestContext : JsonSerializerContext;
 
 /// <summary>The same models under <c>Metadata</c> generation only: the R1 fallback of design fact 8.</summary>

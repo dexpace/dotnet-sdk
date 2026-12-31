@@ -46,7 +46,15 @@ internal sealed class TristateConverter<T> : JsonConverter<Tristate<T>>
             return Tristate<T>.Null;
         }
 
-        var value = JsonSerializer.Deserialize(ref reader, ElementInfo(options));
+        var info = ElementInfo(options);
+        // Calling the element converter directly stays on the caller's ReadStack so a JsonException preserves the full
+        // JSON path (#160). Fall back to JsonSerializer.Deserialize when NumberHandling is non-strict (converters ignore
+        // options.NumberHandling on direct Read) or when the converter is contravariant rather than JsonConverter<T>.
+        var value = options.NumberHandling == JsonNumberHandling.Strict
+            && info.NumberHandling is null or JsonNumberHandling.Strict
+            && info.Converter is JsonConverter<T> converter
+            ? converter.Read(ref reader, typeof(T), options)
+            : JsonSerializer.Deserialize(ref reader, info);
         return value is null
             ? throw new JsonException($"The JSON value for a Tristate<{typeof(T)}> decoded to null; null must be the JSON literal null.")
             : Tristate<T>.Present(value);
