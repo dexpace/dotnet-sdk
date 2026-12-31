@@ -18,27 +18,40 @@ What a constructor takes states who owns what. Pass a handler and you keep it; p
 
 | Constructor | Native client | Handler | Proxy | Can the native layer re-send? (`TRANSPORT-18`) |
 |---|---|---|---|---|
-| `()`, `(ILogger)`, `(SystemNetHttpClientOptions)` | owned, built by the transport | owned `SocketsHttpHandler { AllowAutoRedirect = false }`, disposed with the transport | `SystemNetHttpClientOptions.Proxy`, else direct | only when the proxy is an HTTP proxy that carries credentials |
-| `(HttpMessageHandler)`, `(HttpMessageHandler, SystemNetHttpClientOptions)` | owned, an `HttpClient` the transport builds over your handler | **yours**: never disposed, never changed | yours; `Proxy` in the options throws | yes (the chain is opaque) |
-| `(HttpClient)`, `(HttpClient, ILogger)`, `(HttpClient, SystemNetHttpClientOptions)` | **yours**: never disposed, never changed; its `Timeout` stays an outer bound, and the transport's 100 s default cuts a longer one | invisible | yours; `Proxy` in the options throws | yes |
+| `()`, `(ILogger)`, `(SystemNetHttpClientOptions)` | owned, built by the transport | owned `SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = options.AllowCookies }` (`false` by default), disposed with the transport | `SystemNetHttpClientOptions.Proxy`, else direct | only when the proxy is an HTTP proxy that carries credentials |
+| `(HttpMessageHandler)`, `(HttpMessageHandler, SystemNetHttpClientOptions)` | owned, an `HttpClient` the transport builds over your handler | **yours**: never disposed, never changed; rejected if primary follows redirects or keeps a cookie jar (`UseCookies = true`) unless `AllowCookies = true` | yours; `Proxy` in the options throws | yes (the chain is opaque) |
+| `(HttpClient)`, `(HttpClient, ILogger)`, `(HttpClient, SystemNetHttpClientOptions)` | **yours**: never disposed, never changed; its `Timeout` stays an outer bound, and the transport's 100 s default cuts a longer one | invisible (its cookie jar cannot be inspected or changed; `AllowCookies = true` throws) | yours; `Proxy` in the options throws | yes |
 
 ```csharp
-// Owned: nothing to dispose but the transport. No proxy, and no environment variable is read.
+// Owned: nothing to dispose but the transport. No proxy, no shared cookie jar, and no environment variable is read.
 await using var owned = new SystemNetHttpClient();
 
-// Your handler (an IHttpClientFactory primary handler, say). It must not follow redirects; the SDK is the only redirect authority.
-var handler = new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) };
+// Your handler (an IHttpClientFactory primary handler, say). It must not follow redirects or keep a shared cookie jar unless opted in.
+var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) };
 await using var viaHandler = new SystemNetHttpClient(handler, new SystemNetHttpClientOptions { Timeout = TimeSpan.FromSeconds(30) });
 ```
 
 **The handler check.** The handler constructor walks the `DelegatingHandler` chain to its primary handler and throws
-`ArgumentException` (naming `AllowAutoRedirect` and `TRANSPORT-1`) when that primary is a `SocketsHttpHandler` or an
-`HttpClientHandler` with `AllowAutoRedirect == true`, which is the default of both: `new SystemNetHttpClient(new SocketsHttpHandler())`
-therefore throws. It does not flip the setting, because a caller's handler is never mutated. A primary of any other type is accepted
-(inspecting it would take reflection) and the last-line check still applies to every construction: a final request URI that differs
-from the one sent in scheme, host, port or path fails the call with a non-retryable `SdkException`, because a credential may already
-have crossed an origin. A chain whose innermost `DelegatingHandler` has no inner handler yet is
-accepted (`IHttpClientFactory` assigns it later).
+`ArgumentException` in two cases when that primary is a `SocketsHttpHandler` or an `HttpClientHandler`:
+
+- `AllowAutoRedirect == true` (checked first, naming `AllowAutoRedirect` and `TRANSPORT-1`), which is the default of both:
+  `new SystemNetHttpClient(new SocketsHttpHandler())` therefore throws.
+- `UseCookies == true` when `SystemNetHttpClientOptions.AllowCookies` is `false` (checked second, naming `UseCookies` and
+  `TRANSPORT-29`), which is also the default of both: a shared cookie jar leaks a `Set-Cookie` response from one caller onto
+  another caller's request.
+
+It never flips either setting, because a caller's handler is never mutated (`TRANSPORT-15`). To opt in explicitly to a shared
+cookie jar, either set `AllowCookies = true` on the owned construction, or enable cookies on the handler returned by
+`CreatePrimaryHandler` (with `AllowCookies = true` or by setting `handler.UseCookies = true` and an optional `CookieContainer`)
+and pass `new SystemNetHttpClientOptions { AllowCookies = true }` to `new SystemNetHttpClient(handler, options)`. Explicit
+`Cookie` headers placed on a request by the caller are always sent regardless of `AllowCookies`.
+
+Over a **borrowed `HttpClient`**, its handler and cookie jar cannot be inspected or changed (`TRANSPORT-15`): configure
+`UseCookies = false` on the client's handler yourself, and passing `AllowCookies = true` with a borrowed `HttpClient` throws
+`ArgumentException`. A primary of any other type is accepted (inspecting it would take reflection) and the redirect last-line
+check still applies to every construction: a final request URI that differs from the one sent in scheme, host, port or path
+fails the call with a non-retryable `SdkException`, because a credential may already have crossed an origin. A chain whose
+innermost `DelegatingHandler` has no inner handler yet is accepted (`IHttpClientFactory` assigns it later).
 
 `SystemNetHttpClientOptions` is a sealed record validated where it is set (a `with` expression cannot bypass it) and read once, at
 construction:
@@ -47,6 +60,7 @@ construction:
 |---|---|---|
 | `Logger` | `NullLogger.Instance` | not `null`; receives header-drop entries and the construction-time proxy warnings |
 | `Proxy` | `null` (direct) | owned construction only (below) |
+| `AllowCookies` | `false` | sets `UseCookies` on the owned handler, or accepts a caller handler with `UseCookies = true`; throws `ArgumentException` on a borrowed `HttpClient` |
 | `Timeout` | 100 seconds | `null` for no transport default, else `(0, 49 days]` |
 | `HeaderDropLogging` | `FirstPerName` | `FirstPerName`, `Every`, `VerboseOnly` |
 | `ResendBufferLimit` | 1 MiB | `>= 0`; `0` turns the replay capture off |
@@ -280,11 +294,17 @@ longer re-sent by the native client; that is a fix of `TRANSPORT-2`, not a break
 | 11 | the owned transport and the DI named client no longer let `SocketsHttpHandler` re-send a body-less `GET`, `HEAD`, `OPTIONS`, `DELETE` or `TRACE`; it reaches the server once, bar the idle-connection window (it used to arrive up to four times) | nothing to do; retry through the SDK's pipeline. A handler you supply keeps the native retry |
 | 12 | the message of a native request failure says whether the request could not be sent or no response was received | do not parse the message |
 
-## Factory-built chains (`TRANSPORT-1`, `-15`, `-30`; phase 9, P9-12)
+**Phase 13 (#182)**:
 
-*Added 2026-10-13 (phase 9).* `SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds: `AllowAutoRedirect = false`, `UseProxy` only when `Proxy` is set (through the
+| # | Change | Migration |
+|---|---|---|
+| 13 | the owned transport and the DI named client disable the shared cookie jar (`UseCookies = false`), and the handler constructor rejects a primary handler with `UseCookies = true` unless `AllowCookies = true` | pass explicit `Cookie` headers on requests, or set `UseCookies = false` on your handler; to opt in to a shared jar, set `SystemNetHttpClientOptions.AllowCookies = true` (and `handler.UseCookies = true` on a caller-supplied handler) |
+
+## Factory-built chains (`TRANSPORT-1`, `-15`, `-29`, `-30`; phase 9, P9-12; phase 13, #182)
+
+*Added 2026-10-13 (phase 9); updated for #182 (phase 13).* `SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds: `AllowAutoRedirect = false`, `UseCookies = options.AllowCookies` (`false` by default), `UseProxy` only when `Proxy` is set (through the
 internal adapter over `ProxyOptions`), server `Credentials` unset, and the `TRANSPORT-30` warnings through `options.Logger`. The owned construction is built on it, so the invariants have one source. The caller owns the returned handler: pass it as the
-primary of a chain given to `new SystemNetHttpClient(chain, options)` with `options.Proxy` left `null` (that constructor refuses a proxy: a handler you own keeps its own). The DI package builds each named client's primary this way and
+primary of a chain given to `new SystemNetHttpClient(chain, options)` with `options.Proxy` left `null` (that constructor refuses a proxy: a handler you own keeps its own). To opt in to a shared cookie jar through the returned handler, build it with `AllowCookies = true` (or set `handler.UseCookies = true` and an optional `CookieContainer`) and pass `AllowCookies = true` in `options` to `new SystemNetHttpClient(chain, options)`. The DI package builds each named client's primary this way and
 composes it with `IHttpClientFactory`'s chain; see [`dependency-injection.md`](./dependency-injection.md). Since phase 11 the handler also carries the `PlaintextStreamFilter` that ends the native re-send (`TRANSPORT-2`, above), so a
-chain built on it has the guarantee and a chain built on a handler of your own does not. The handler constructor's redirect check walks the chain to the primary, so a factory chain whose primary was left at its default
-(`AllowAutoRedirect = true`) is refused.
+chain built on it has the guarantee and a chain built on a handler of your own does not. The handler constructor's check walks the chain to the primary, so a factory chain whose primary was left at its defaults
+(`AllowAutoRedirect = true` or, unless `AllowCookies = true`, `UseCookies = true`) is refused.

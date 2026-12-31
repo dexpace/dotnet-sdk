@@ -39,7 +39,22 @@ public sealed class NamedClientTests
         Assert.IsType<SystemNetHttpClient>(transport);
         var primary = Assert.IsType<SocketsHttpHandler>(spy.Primary);
         Assert.False(primary.AllowAutoRedirect);
+        Assert.False(primary.UseCookies);
         Assert.False(primary.UseProxy);
+    }
+
+    [Fact]
+    public async Task ConfigureTransport_AllowCookies_enables_cookies_on_the_named_clients_primary()
+    {
+        var (services, builder, spy) = Client();
+        builder.ConfigureTransport(o => o with { AllowCookies = true });
+        await using var provider = services.BuildServiceProvider();
+
+        _ = provider.GetRequiredKeyedService<IAsyncHttpClient>(TestClients.Name);
+
+        var primary = Assert.IsType<SocketsHttpHandler>(spy.Primary);
+        Assert.False(primary.AllowAutoRedirect);
+        Assert.True(primary.UseCookies);
     }
 
     [Fact]

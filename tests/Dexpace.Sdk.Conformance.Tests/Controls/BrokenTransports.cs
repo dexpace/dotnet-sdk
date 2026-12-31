@@ -406,6 +406,43 @@ internal static class BrokenTransports
         });
     }
 
+    /// <summary>
+    /// A transport that keeps one shared cookie jar across calls, storing any <c>Set-Cookie</c> response cookie and sending it on
+    /// later requests, the way a default <c>SocketsHttpHandler</c> (<c>UseCookies = true</c>) leaks one caller's cookie onto
+    /// another caller's request.
+    /// </summary>
+    internal static IAsyncHttpClient SharesCookieJar()
+    {
+        var gate = new object();
+        string? stored = null;
+        return Around(async (request, options, ct, inner) =>
+        {
+            string? cookie;
+            lock (gate)
+            {
+                cookie = stored;
+            }
+
+            if (cookie is not null)
+            {
+                var existing = request.Headers.Get("Cookie");
+                request = request.WithHeaders(request.Headers.Set("Cookie", existing is null ? cookie : $"{cookie}; {existing}"));
+            }
+
+            var response = await inner.ExecuteAsync(request, options, ct);
+            if (response.Headers.Get("Set-Cookie") is { } setCookie)
+            {
+                var pair = setCookie.Split(';', 2)[0].Trim();
+                lock (gate)
+                {
+                    stored = pair;
+                }
+            }
+
+            return response;
+        });
+    }
+
     /// <summary>A transport that makes a failed send safe to repeat by buffering the body, then sends it again, so the body reaches the server twice.</summary>
     internal static IAsyncHttpClient ResendsBufferedBody() =>
         Around(async (request, options, ct, inner) =>

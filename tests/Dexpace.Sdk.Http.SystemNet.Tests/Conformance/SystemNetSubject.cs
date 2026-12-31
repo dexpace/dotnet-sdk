@@ -61,19 +61,19 @@ internal static class SystemNetSubject
         AfterDispose = AfterDisposeBehavior.ThrowsObjectDisposedException,
     };
 
-    // A native client with no proxy (the socket must be the fixture's) and no redirect following (TRANSPORT-1: the SDK is the
-    // only redirect authority), optionally behind a handler that changes what the transport sees.
+    // A native client with no proxy (the socket must be the fixture's), no redirect following (TRANSPORT-1: the SDK is the
+    // only redirect authority), and no shared cookie jar (TRANSPORT-29), optionally behind a handler that changes what the transport sees.
 #pragma warning disable CA2000 // Ownership passes to NativeBackedTransport, which disposes the client with the transport.
     private static NativeBackedTransport Over(TransportSettings settings, Func<HttpMessageHandler, DelegatingHandler>? wrap = null)
     {
-        HttpMessageHandler handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false };
+        HttpMessageHandler handler = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
         var native = new HttpClient(wrap is null ? handler : wrap(handler));
         return new NativeBackedTransport(native, new SystemNetHttpClient(native, settings.Logger));
     }
 
     private static BorrowedTransport Borrowed(TransportSettings settings)
     {
-        var native = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false });
+        var native = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false });
         return new BorrowedTransport(
             new SystemNetHttpClient(native, settings.Logger),
             async (url, cancellationToken) =>
@@ -92,7 +92,7 @@ internal static class SystemNetSubject
 
     private static HandlerBackedTransport OverHandler(TransportSettings settings, Func<HttpMessageHandler, DelegatingHandler>? wrap = null)
     {
-        HttpMessageHandler primary = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false };
+        HttpMessageHandler primary = new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false };
         return HandlerBacked(primary, wrap, settings);
     }
 
@@ -115,7 +115,7 @@ internal static class SystemNetSubject
     private static HandlerBackedTransport HandlerProxy(TransportSettings settings, ProxyOptions proxy)
     {
         var webProxy = new WebProxy(new Uri($"http://{proxy.Host}:{proxy.Port}/")) { Credentials = new NetworkCredential(proxy.UserName, proxy.Password) };
-        HttpMessageHandler primary = new SocketsHttpHandler { UseProxy = true, Proxy = webProxy, AllowAutoRedirect = false };
+        HttpMessageHandler primary = new SocketsHttpHandler { UseProxy = true, Proxy = webProxy, AllowAutoRedirect = false, UseCookies = false };
         return HandlerBacked(primary, wrap: null, settings);
     }
 #pragma warning restore CA2000

@@ -69,13 +69,14 @@ internal static class KeyTable
     ];
 
     /// <summary>
-    /// Members that are code-only: configuration can never feed them (a delegate, a logger, a clock, a credentials hook, a container service),
-    /// so the drift guard does not ask for a key.
+    /// Members that are code-only: configuration can never feed them (a delegate, a logger, a clock, a credentials hook, a container service,
+    /// or an explicit security opt-in such as a shared cookie jar), so the drift guard does not ask for a key.
     /// </summary>
     internal static IReadOnlyList<(Type Type, string Member)> CodeOnly { get; } =
     [
         (typeof(RedirectOptions), nameof(RedirectOptions.Predicate)),
         (typeof(SystemNetHttpClientOptions), nameof(SystemNetHttpClientOptions.Logger)),
+        (typeof(SystemNetHttpClientOptions), nameof(SystemNetHttpClientOptions.AllowCookies)),
         (typeof(SystemNetHttpClientOptions), nameof(SystemNetHttpClientOptions.TimeProvider)),
         (typeof(ProxyOptions), nameof(ProxyOptions.ChallengeCredentials)),
         (typeof(AuthCredentials), nameof(AuthCredentials.Token)),

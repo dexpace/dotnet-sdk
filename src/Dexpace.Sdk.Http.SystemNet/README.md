@@ -16,10 +16,12 @@ What a constructor takes says who owns what:
 | `(HttpMessageHandler)`, `(HttpMessageHandler, SystemNetHttpClientOptions)` | the transport owns its `HttpClient`; **your handler is never disposed or changed** | yours |
 | `(HttpClient)`, `(HttpClient, ILogger)`, `(HttpClient, SystemNetHttpClientOptions)` | **your client is never disposed or changed** | yours |
 
-A handler whose primary `SocketsHttpHandler`/`HttpClientHandler` follows redirects (`AllowAutoRedirect` defaults to `true`) is
-rejected with `ArgumentException`: the SDK's `RedirectPolicy` is the only redirect authority. Set `AllowAutoRedirect = false`.
+A handler whose primary `SocketsHttpHandler`/`HttpClientHandler` follows redirects (`AllowAutoRedirect` defaults to `true`) or
+keeps a shared cookie jar (`UseCookies` defaults to `true`) is rejected with `ArgumentException`: the SDK's `RedirectPolicy` is
+the only redirect authority, and a shared transport must not leak `Set-Cookie` responses across callers. Set
+`AllowAutoRedirect = false, UseCookies = false` (or pass `AllowCookies = true` in `SystemNetHttpClientOptions` to opt in to cookies).
 
-`SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds (no redirects, direct unless a proxy is set, server credentials
+`SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds (no redirects, no shared cookie jar unless `AllowCookies = true`, direct unless a proxy is set, server credentials
 unset, and a `PlaintextStreamFilter` that ends the native re-send), for a primary handler in an `IHttpClientFactory` chain; the caller owns it, and the handler constructor then takes the chain with `Proxy` left `null`.
 [`Dexpace.Sdk.Extensions.DependencyInjection`](https://www.nuget.org/packages/Dexpace.Sdk.Extensions.DependencyInjection) builds a named client that way.
 
@@ -29,6 +31,10 @@ unset, and a `PlaintextStreamFilter` that ends the native re-send), for a primar
   never buffered. Dispose the `Response` to release the connection.
 - **Redirects.** The adapter's own client never follows a redirect. A caller-supplied client that follows one anyway fails the
   call with an `SdkException` naming `AllowAutoRedirect`.
+- **Cookies.** The adapter's own handler sets `UseCookies = false` by default so `Set-Cookie` responses are never stored or shared
+  across callers; explicit `Cookie` headers on a request are always sent. Set `SystemNetHttpClientOptions.AllowCookies = true` to
+  opt in on the owned client or to accept a caller handler with `UseCookies = true`. Over a borrowed `HttpClient`, its cookie jar
+  cannot be inspected or changed (`AllowCookies = true` throws `ArgumentException`).
 - **Proxy.** The owned transport goes **direct** unless you give it one: it never reads `HTTP_PROXY`, `HTTPS_PROXY` or `NO_PROXY`
   on its own. To use the environment, ask for it once, explicitly:
   `new SystemNetHttpClient(new SystemNetHttpClientOptions { Proxy = ProxyOptions.FromEnvironment() })`. A `407` is answered with
@@ -78,8 +84,8 @@ using Dexpace.Sdk.Http.SystemNet;
 // The simplest form: the transport owns a correctly configured client.
 await using var transport = new SystemNetHttpClient();
 
-// Bring your own handler (proxy, mTLS, DelegatingHandlers) with redirects left to the SDK; you keep ownership of it.
-using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+// Bring your own handler (proxy, mTLS, DelegatingHandlers) with redirects left to the SDK and no shared cookie jar; you keep ownership of it.
+using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false };
 await using var viaHandler = new SystemNetHttpClient(handler, new SystemNetHttpClientOptions { Timeout = TimeSpan.FromSeconds(30) });
 
 using var response = await transport.ExecuteAsync(Request.Get("https://api.example.com/health"));

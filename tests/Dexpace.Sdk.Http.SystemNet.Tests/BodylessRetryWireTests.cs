@@ -75,7 +75,7 @@ public sealed class BodylessRetryWireTests
         {
             "owned" => null,
             "primary-handler" => SystemNetHttpClient.CreatePrimaryHandler(new SystemNetHttpClientOptions()),
-            _ => new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false },
+            _ => new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false },
         };
         try
         {

@@ -48,9 +48,10 @@ public sealed class TransportBindingTests
     }
 
     [Fact]
-    public void Logger_and_clock_are_never_read_from_configuration()
+    public void Logger_clock_and_allow_cookies_are_never_read_from_configuration()
     {
         Assert.Contains("unknown key", Assert.Single(Config.Failures(Config.Read(("Transport:Logger", "x")))), StringComparison.Ordinal);
         Assert.Contains("unknown key", Assert.Single(Config.Failures(Config.Read(("Transport:TimeProvider", "x")))), StringComparison.Ordinal);
+        Assert.Contains("unknown key", Assert.Single(Config.Failures(Config.Read(("Transport:AllowCookies", "true")))), StringComparison.Ordinal);
     }
 }

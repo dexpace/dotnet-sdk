@@ -21,6 +21,7 @@ public sealed class SystemNetHttpClientOptionsTests
 
         Assert.Same(NullLogger.Instance, options.Logger);
         Assert.Null(options.Proxy);
+        Assert.False(options.AllowCookies);
         Assert.Equal(TimeSpan.FromSeconds(100), options.Timeout);
         Assert.Equal(HeaderDropLogging.FirstPerName, options.HeaderDropLogging);
         Assert.Equal(1_048_576L, options.ResendBufferLimit);
@@ -82,12 +83,12 @@ public sealed class SystemNetHttpClientOptionsTests
     }
 
     [Fact]
-    public void Equality_is_by_value_over_all_six_members()
+    public void Equality_is_by_value_over_all_seven_members()
     {
         var proxy = new ProxyOptions { Host = "p", Port = 1 };
         var logger = new NullLogger<SystemNetHttpClientOptionsTests>();
-        var a = new SystemNetHttpClientOptions { Logger = logger, Proxy = proxy, Timeout = TimeSpan.FromSeconds(5), HeaderDropLogging = HeaderDropLogging.Every, ResendBufferLimit = 10 };
-        var b = new SystemNetHttpClientOptions { Logger = logger, Proxy = proxy, Timeout = TimeSpan.FromSeconds(5), HeaderDropLogging = HeaderDropLogging.Every, ResendBufferLimit = 10 };
+        var a = new SystemNetHttpClientOptions { Logger = logger, Proxy = proxy, AllowCookies = false, Timeout = TimeSpan.FromSeconds(5), HeaderDropLogging = HeaderDropLogging.Every, ResendBufferLimit = 10 };
+        var b = new SystemNetHttpClientOptions { Logger = logger, Proxy = proxy, AllowCookies = false, Timeout = TimeSpan.FromSeconds(5), HeaderDropLogging = HeaderDropLogging.Every, ResendBufferLimit = 10 };
 
         Assert.Equal(a, b);
         Assert.Equal(a.GetHashCode(), b.GetHashCode());
@@ -95,6 +96,7 @@ public sealed class SystemNetHttpClientOptionsTests
         Assert.NotEqual(a, a with { HeaderDropLogging = HeaderDropLogging.VerboseOnly });
         Assert.NotEqual(a, a with { ResendBufferLimit = 11 });
         Assert.NotEqual(a, a with { Proxy = null });
+        Assert.NotEqual(a, a with { AllowCookies = true });
         Assert.NotEqual(a, a with { Logger = NullLogger.Instance });
         Assert.NotEqual(a, a with { TimeProvider = new Microsoft.Extensions.Time.Testing.FakeTimeProvider() });
     }
@@ -132,7 +134,7 @@ public sealed class SystemNetHttpClientOptionsTests
     {
         var logger = new RecordingLogger();
         using var owned = new SystemNetHttpClient(logger);
-        using var borrowed = new SystemNetHttpClient(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false }), logger);
+        using var borrowed = new SystemNetHttpClient(new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false }), logger);
 
         Assert.Same(logger, owned.Settings.Logger);
         Assert.Same(logger, borrowed.Settings.Logger);
@@ -168,6 +170,18 @@ public sealed class SystemNetHttpClientOptionsTests
         Assert.False(seen.UseProxy);
         Assert.Null(seen.Proxy);
         Assert.False(seen.AllowAutoRedirect);
+        Assert.False(seen.UseCookies);
+    }
+
+    [Fact]
+    public void The_owned_handler_enables_cookies_only_when_AllowCookies_is_true()
+    {
+        SocketsHttpHandler? seen = null;
+        using var transport = new SystemNetHttpClient(handler => seen = handler, new SystemNetHttpClientOptions { AllowCookies = true });
+
+        Assert.NotNull(seen);
+        Assert.True(seen.UseCookies);
+        Assert.False(seen.AllowAutoRedirect);
     }
 
     [Fact]
@@ -184,6 +198,7 @@ public sealed class SystemNetHttpClientOptionsTests
         Assert.Null(seen.DefaultProxyCredentials);
         Assert.False(seen.PreAuthenticate);
         Assert.False(seen.AllowAutoRedirect);
+        Assert.False(seen.UseCookies);
     }
 
     [Fact]

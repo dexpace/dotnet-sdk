@@ -19,14 +19,28 @@ public sealed class PrimaryHandlerTests
     private static readonly Uri s_destination = new("http://example.test/");
 
     [Fact]
-    public void CreatePrimaryHandler_goes_direct_and_never_follows_redirects()
+    public void CreatePrimaryHandler_goes_direct_never_follows_redirects_and_disables_cookies_by_default()
     {
         using var handler = SystemNetHttpClient.CreatePrimaryHandler(new SystemNetHttpClientOptions());
 
         Assert.False(handler.AllowAutoRedirect);
+        Assert.False(handler.UseCookies);
         Assert.False(handler.UseProxy);
         Assert.Null(handler.Proxy);
         Assert.Null(handler.Credentials);
+    }
+
+    [Fact]
+    public void CreatePrimaryHandler_honours_AllowCookies_true_and_requires_matching_option_on_handler_constructor()
+    {
+        using var handler = SystemNetHttpClient.CreatePrimaryHandler(new SystemNetHttpClientOptions { AllowCookies = true });
+
+        Assert.True(handler.UseCookies);
+        Assert.False(handler.AllowAutoRedirect);
+        Assert.Throws<ArgumentException>(() => new SystemNetHttpClient(handler));
+        using (new SystemNetHttpClient(handler, new SystemNetHttpClientOptions { AllowCookies = true }))
+        {
+        }
     }
 
     [Fact]

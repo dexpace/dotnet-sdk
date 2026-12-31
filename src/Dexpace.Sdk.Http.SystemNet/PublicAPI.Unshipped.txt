@@ -1,1 +1,3 @@
 #nullable enable
+Dexpace.Sdk.Http.SystemNet.SystemNetHttpClientOptions.AllowCookies.get -> bool
+Dexpace.Sdk.Http.SystemNet.SystemNetHttpClientOptions.AllowCookies.init -> void
