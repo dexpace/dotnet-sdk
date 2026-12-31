@@ -196,7 +196,7 @@ internal static class OperationTelemetry
             activity.SetTag(HttpSemanticConventions.RequestMethodOriginal, seed.Method.Name);
         }
 
-        activity.SetTag(HttpSemanticConventions.ServerAddress, url.Host);
+        activity.SetTag(HttpSemanticConventions.ServerAddress, HttpSemanticConventions.ServerAddressValue(url));
         activity.SetTag(HttpSemanticConventions.ServerPort, url.Port);
         activity.SetTag(HttpSemanticConventions.UrlFull, s_redaction.Get(options.Logging).Redactor.Redact(url));
     }

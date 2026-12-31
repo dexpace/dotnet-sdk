@@ -56,7 +56,7 @@ source. Nothing is created, so `Activity.Current` stays the caller's and the hos
 | Attribute | When | Value |
 |---|---|---|
 | `http.request.method` | start | the method; `_OTHER` for an unknown one (`http.request.method_original` carries the original) |
-| `server.address`, `server.port` | start | the host and the port number (`443` for an implicit `https` port) |
+| `server.address`, `server.port` | start | the host (without surrounding brackets for IPv6 literals; international domain names kept as written) and the port number (`443` for an implicit `https` port) |
 | `url.full` | start | the seed URL, redacted with the call's `Logging.AllowedQueryParameters` (default `api-version` only) |
 | `http.response.status_code` | success | the final response's status |
 | `error.type` | failure | the exception's full type name |
@@ -77,7 +77,7 @@ span is not `Error`, and no `dexpace.retry.exhausted` event is emitted. The atte
 | Attribute | When | Value |
 |---|---|---|
 | `http.request.method`, `http.request.method_original` | start | as above |
-| `server.address`, `server.port`, `url.scheme` | start | the host, the port number, the scheme |
+| `server.address`, `server.port`, `url.scheme` | start | the host (without surrounding brackets for IPv6 literals), the port number, the scheme |
 | `url.full` | start | redacted as above (computed only when the span is recording) |
 | `http.request.resend_count` | start | the call's transmission ordinal across retries **and** redirect hops; **absent on the first transmission** |
 | `http.response.status_code`, `network.protocol.version` | response | the status and `1.0`/`1.1`/`2`/`3` |
@@ -113,9 +113,10 @@ without `InstrumentationPolicy` it reports `0`.
 | `http.client.active_requests` (up-down counter) | `{request}` | `http.request.method`, `server.address`, `server.port`, `url.scheme`; the `+1` and the `-1` carry the same tags |
 
 There is no request-count instrument (the histogram's count is the count) and no operation-level instrument. Unknown methods
-are `_OTHER`, never a verbatim metric dimension. The up-down counter is decremented only if this call incremented it, so a
-listener that appears mid-call never sees a lone decrement (`OBS-33`). Spans and metrics record at every log level,
-including the default `None` (`OBS-34`).
+are `_OTHER`, never a verbatim metric dimension, and `server.address` strips surrounding brackets from IPv6 literals (matching
+`System.Net.Http`, while keeping international domain names as written). The up-down counter is decremented only if this call
+incremented it, so a listener that appears mid-call never sees a lone decrement (`OBS-33`). Spans and metrics record at every
+log level, including the default `None` (`OBS-34`).
 
 **Two meters.** `System.Net.Http` publishes the same two instrument names. Enable the `Dexpace.Sdk` meter **or**
 `System.Net.Http`'s, not both: each attempt is otherwise reported twice under one name.

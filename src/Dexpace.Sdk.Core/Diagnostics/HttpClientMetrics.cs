@@ -100,7 +100,7 @@ internal static class HttpClientMetrics
     {
         var url = request.Url;
         tags.Add(HttpSemanticConventions.RequestMethod, HttpSemanticConventions.MethodValue(request.Method));
-        tags.Add(HttpSemanticConventions.ServerAddress, url.Host);
+        tags.Add(HttpSemanticConventions.ServerAddress, HttpSemanticConventions.ServerAddressValue(url));
         tags.Add(HttpSemanticConventions.ServerPort, url.Port);
         tags.Add(HttpSemanticConventions.UrlScheme, url.Scheme);
     }

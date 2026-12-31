@@ -80,6 +80,18 @@ public sealed class HttpSemanticConventionsTests
         Assert.Null(HttpSemanticConventions.ProtocolVersion((Protocol)99));
     }
 
+    [Theory]
+    [InlineData("http://[::1]:8080/w", "::1")]
+    [InlineData("https://[2001:db8::1]:8443/x", "2001:db8::1")]
+    [InlineData("http://[fe80::1%25eth0]:8080/x", "fe80::1")]
+    [InlineData("http://127.0.0.1:8080/x", "127.0.0.1")]
+    [InlineData("https://api.example.com/x", "api.example.com")]
+    [InlineData("https://bücher.example/x", "bücher.example")]
+    public void ServerAddressValue_strips_ipv6_brackets_and_leaves_other_hosts_unchanged(string url, string expected)
+    {
+        Assert.Equal(expected, HttpSemanticConventions.ServerAddressValue(new Uri(url)));
+    }
+
     [Fact]
     public void The_attribute_name_constants_are_the_stable_convention_keys()
     {
