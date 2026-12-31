@@ -820,4 +820,156 @@ internal static class BrokenTransports
 
         public void Dispose() => Interlocked.Exchange(ref _disposed, 1);
     }
+
+    /// <summary>
+    /// A transport that models a pooling handler which drains on dispose instead of closing a connection with an active
+    /// reader (#181): disposing the first response while a read is active leaves its reader attached and feeds the next
+    /// request's response bytes to that abandoned reader.
+    /// </summary>
+    internal static IAsyncHttpClient ReusesStreamAfterDisposeDuringRead() => new ReusingAfterMidReadDisposeTransport();
+
+    private sealed class ReusingAfterMidReadDisposeTransport : IAsyncHttpClient
+    {
+        private readonly RawSocketHttpClient _inner = new();
+        private readonly object _gate = new();
+        private TaskCompletionSource<byte[]>? _abandonedReaderSink;
+
+        public async Task<Response> ExecuteAsync(Request request, RequestOptions options, CancellationToken cancellationToken)
+        {
+            TaskCompletionSource<byte[]>? sink;
+            lock (_gate)
+            {
+                sink = _abandonedReaderSink;
+                _abandonedReaderSink = null;
+            }
+
+            var response = await _inner.ExecuteAsync(request, options, cancellationToken);
+            if (sink is not null)
+            {
+                var bytes = await response.Body.ReadAsBytesAsync(cancellationToken);
+                sink.TrySetResult(bytes);
+                return response.WithBody(ResponseBody.FromBytes(bytes, response.Body.ContentType));
+            }
+
+            return response.WithBody(new DrainingReuseBody(response.Body, RegisterAbandonedSink));
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            lock (_gate)
+            {
+                _abandonedReaderSink?.TrySetResult([]);
+                _abandonedReaderSink = null;
+            }
+
+            return _inner.DisposeAsync();
+        }
+
+        private Task<byte[]> RegisterAbandonedSink()
+        {
+            var sink = new TaskCompletionSource<byte[]>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lock (_gate)
+            {
+                _abandonedReaderSink = sink;
+            }
+
+            return sink.Task;
+        }
+    }
+
+    private sealed class DrainingReuseBody(ResponseBody inner, Func<Task<byte[]>> onDisposedDuringRead) : ResponseBody
+    {
+        private ReusedReadStream? _opened;
+
+        public override MediaType? ContentType => inner.ContentType;
+
+        public override long ContentLength => inner.ContentLength;
+
+        public override async Task<Stream> OpenReadAsync(CancellationToken cancellationToken = default) =>
+            _opened ??= new ReusedReadStream(await inner.OpenReadAsync(cancellationToken));
+
+        public override Stream OpenRead(CancellationToken cancellationToken = default) =>
+            _opened ??= new ReusedReadStream(inner.OpenRead(cancellationToken));
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_opened is { } opened)
+                {
+                    opened.ReuseForNextCaller(onDisposedDuringRead());
+                }
+                else
+                {
+                    inner.Dispose();
+                }
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class ReusedReadStream(Stream inner) : Stream
+    {
+        private Task<byte[]>? _nextCallerPayload;
+        private byte[]? _leaked;
+        private int _leakedOffset;
+
+        internal void ReuseForNextCaller(Task<byte[]> nextCallerPayload) => Volatile.Write(ref _nextCallerPayload, nextCallerPayload);
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            ReadAsync(buffer.AsMemory(offset, count), CancellationToken.None).AsTask().GetAwaiter().GetResult();
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (_leaked is null)
+            {
+                var read = await inner.ReadAsync(buffer, cancellationToken);
+                if (read > 0)
+                {
+                    return read;
+                }
+
+                inner.Dispose();
+                var next = Volatile.Read(ref _nextCallerPayload);
+                if (next is null)
+                {
+                    return 0;
+                }
+
+                _leaked = await next;
+            }
+
+            var remaining = _leaked.Length - _leakedOffset;
+            if (remaining <= 0)
+            {
+                return 0;
+            }
+
+            var take = Math.Min(remaining, buffer.Length);
+            _leaked.AsMemory(_leakedOffset, take).CopyTo(buffer);
+            _leakedOffset += take;
+            return take;
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

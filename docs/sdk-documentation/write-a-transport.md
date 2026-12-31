@@ -77,7 +77,7 @@ internal sealed class EchoTransport : IAsyncHttpClient
 Note `AddInbound`, not `Add`: a header a server sent is accepted leniently (an obs-text byte survives), and only a control character is refused. The strict setter on a real server's headers makes a response with
 an obs-text byte unreadable.
 
-## Fourteen rules a real transport must follow
+## Fifteen rules a real transport must follow
 
 The contract is the spec chapter above. These are the clauses that are easy to get wrong, in the form the .NET reference transport meets them.
 
@@ -144,6 +144,11 @@ origin's `401`, and is never logged.
 cookies the caller placed on the request. Storing `Set-Cookie` responses leaks one caller's session onto another caller's request. The reference transport turns `UseCookies` off on the handler it builds and
 refuses a passed-in primary handler with `UseCookies = true` unless the caller opts in explicitly with `SystemNetHttpClientOptions.AllowCookies = true`.
 
+**15. End a read cleanly; never return an active connection to the pool** (`TRANSPORT-25`, `TRANSPORT-7`). Disposing a response while another thread or task is reading its body must abort or close the
+connection rather than draining the remaining bytes and returning the connection to a pool while the abandoned reader is still attached — otherwise the next caller on the same transport can lose its
+response to that earlier reader, and a blocking reader on a chunked stream can stall for the runtime's drain timeout. Cancel asynchronous reads linked to the response body before disposing the native
+response underneath them, and disable drain-on-dispose on the native handler (`MaxResponseDrainSize = 0` on `SocketsHttpHandler`).
+
 ## Prove it
 
 Do not hand-roll the assertions. `Dexpace.Sdk.Conformance` holds the suite the reference transport runs against both of its constructions and a raw-socket client runs as the kit's own driver
@@ -195,7 +200,7 @@ internal sealed class CountingTransport(IAsyncHttpClient inner) : IAsyncHttpClie
 }
 ```
 
-Run as written, the report is green with 38 passed, the one waiver used and 31 results `NotExercised`: the blocking face, which the subject does not supply, and the five hooks below. That is
+Run as written, the report is green with 39 passed, the one waiver used and 32 results `NotExercised`: the blocking face, which the subject does not supply, and the five hooks below. That is
 the difference between a green report and a complete proof, and it is why a driver pins the list it leaves unexercised.
 
 In a test project the same call is one xUnit theory over `TransportSuite.Assertions`, one case per (assertion, face): the repository's own driver is `SystemNetConformanceTests` in
@@ -221,10 +226,10 @@ The pieces below are `internal` to `Dexpace.Sdk.Http.SystemNet`; they are not a 
 | `SendFailures.cs` | 5: the one classification table of a native failure, state first |
 | `CallDeadline.cs` | 7: the per-call deadline over a `TimeProvider`, linked with the caller's token |
 | `ResendCapture.cs`, `CapturingStream.cs` | 2: the bounded capture and replay of a single-use body |
-| `HttpResponseMessageBody.cs`, `DisposalAwareStream.cs` | 9: the lazy body, and the release on close |
+| `HttpResponseMessageBody.cs`, `DisposalAwareStream.cs` | 9 and 15: the lazy body, cancelling in-flight asynchronous reads before release on close |
 | `HandlerChain.cs` | 1 and 14: the check that a caller's handler chain does not follow redirects or keep a shared cookie jar (unless opted in), without changing it |
 | `NativeDisposal.cs` | 9: disposing a native response on a path where a failure is already in flight, attaching a dispose failure to the primary and never replacing it |
-| `SystemNetHttpClient.cs` | 10: the four constructors and who owns what |
+| `SystemNetHttpClient.cs` | 10 and 15: the four constructors, who owns what, and `CreatePrimaryHandler` (`MaxResponseDrainSize = 0`) |
 | `ProxyOptionsWebProxy.cs`, `ProxyWarnings.cs` | 13: the proxy over `ProxyOptions`, and the construction-time warnings |
 | `FirstResponseByteStream.cs` | 2: the `PlaintextStreamFilter` that ends the native re-send |
 

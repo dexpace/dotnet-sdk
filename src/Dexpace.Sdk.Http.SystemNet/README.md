@@ -21,14 +21,17 @@ keeps a shared cookie jar (`UseCookies` defaults to `true`) is rejected with `Ar
 the only redirect authority, and a shared transport must not leak `Set-Cookie` responses across callers. Set
 `AllowAutoRedirect = false, UseCookies = false` (or pass `AllowCookies = true` in `SystemNetHttpClientOptions` to opt in to cookies).
 
-`SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds (no redirects, no shared cookie jar unless `AllowCookies = true`, direct unless a proxy is set, server credentials
+`SystemNetHttpClient.CreatePrimaryHandler(SystemNetHttpClientOptions)` returns the `SocketsHttpHandler` the owned construction builds (no redirects, no shared cookie jar unless `AllowCookies = true`, `MaxResponseDrainSize = 0`, direct unless a proxy is set, server credentials
 unset, and a `PlaintextStreamFilter` that ends the native re-send), for a primary handler in an `IHttpClientFactory` chain; the caller owns it, and the handler constructor then takes the chain with `Proxy` left `null`.
 [`Dexpace.Sdk.Extensions.DependencyInjection`](https://www.nuget.org/packages/Dexpace.Sdk.Extensions.DependencyInjection) builds a named client that way.
 
 ## Behaviour
 
 - **Streaming.** Response bodies are delivered as live streams (`HttpCompletionOption.ResponseHeadersRead`),
-  never buffered. Dispose the `Response` to release the connection.
+  never buffered. Dispose the `Response` to release the connection. The owned handler sets `MaxResponseDrainSize = 0` and
+  cancels in-flight asynchronous reads before disposing the native message, so disposing a response while a read is active
+  closes the connection promptly rather than draining and returning it to the pool; over a borrowed `HttpClient` or
+  caller-owned handler, configure `MaxResponseDrainSize = 0` yourself if you dispose responses concurrently with blocking reads.
 - **Redirects.** The adapter's own client never follows a redirect. A caller-supplied client that follows one anyway fails the
   call with an `SdkException` naming `AllowAutoRedirect`.
 - **Cookies.** The adapter's own handler sets `UseCookies = false` by default so `Set-Cookie` responses are never stored or shared

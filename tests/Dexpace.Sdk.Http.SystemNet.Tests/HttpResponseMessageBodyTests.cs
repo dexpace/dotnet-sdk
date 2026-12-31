@@ -197,4 +197,98 @@ public sealed class HttpResponseMessageBodyTests
         Assert.Equal(1, serde.StreamReads);
         Assert.Throws<StreamClosedException>(() => response.Body.OpenRead(Token));
     }
+
+    [Theory]
+    [InlineData("memory")]
+    [InlineData("array")]
+    public async Task Disposing_the_body_cancels_an_in_flight_async_read_before_disposing_the_native_message(string overload)
+    {
+        var events = new List<string>();
+        var readEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var content = new OrderingContent(events, readEntered);
+        using var message = new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+        using var body = new HttpResponseMessageBody(message);
+
+        var stream = await body.OpenReadAsync(Token);
+#pragma warning disable CA1835 // The byte[] ReadAsync overload is explicitly under test beside the Memory<byte> overload.
+        var read = overload == "memory"
+            ? stream.ReadAsync(new byte[4].AsMemory(), Token).AsTask()
+            : stream.ReadAsync(new byte[4], 0, 4, Token);
+#pragma warning restore CA1835
+        await readEntered.Task.WaitAsync(Token);
+
+        body.Dispose();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(Token));
+        Assert.Equal(["cancel", "content-dispose"], events);
+    }
+
+    private sealed class OrderingContent(List<string> events, TaskCompletionSource readEntered) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => Task.CompletedTask;
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+
+        protected override Task<Stream> CreateContentReadStreamAsync() =>
+            Task.FromResult<Stream>(new RecordingCancelStream(events, readEntered));
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                lock (events)
+                {
+                    events.Add("content-dispose");
+                }
+            }
+
+            base.Dispose(disposing);
+        }
+    }
+
+    private sealed class RecordingCancelStream(List<string> events, TaskCompletionSource readEntered) : Stream
+    {
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => 0;
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            using var reg = cancellationToken.Register(() =>
+            {
+                lock (events)
+                {
+                    events.Add("cancel");
+                }
+            });
+            readEntered.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
 }

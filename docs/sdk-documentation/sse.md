@@ -178,7 +178,10 @@ while a read was in flight.") whose inner exception is the failure the teardown 
 response is still released once. The closing call owns that release: it takes it before it cancels anything, so the read it tears down can never release the response
 ahead of it. A release failure therefore propagates from `Dispose` / `DisposeAsync` as the table says, and the response is already released when that call returns (unless
 an earlier release, the stream ending or an earlier close, had already taken it, `SSE-28`). The facade cancels an internal token every read observes, so a cooperative stream unblocks at once and a transport's stream
-unblocks when disposal tears it down. **Residual R2:** a stream that honours neither stays blocked until data or the end of the stream arrives. Cancelling the
+unblocks when disposal tears it down. With the reference transport's SDK-built handler (`new SystemNetHttpClient()`, `SystemNetHttpClient.CreatePrimaryHandler`, or `AddDexpaceClient`),
+`MaxResponseDrainSize = 0` disables drain-on-dispose so a blocking `AsEnumerable()` / `Map<T>()` reader over a chunked event stream unblocks promptly instead of waiting for
+the runtime's drain timeout; over a borrowed `HttpClient` or caller-owned handler whose `MaxResponseDrainSize` is left at its default, a blocking reader over a chunked stream can wait
+for `SocketsHttpHandler.ResponseDrainTimeout` (2 s by default) before the runtime closes the connection (phase 13, #149). **Residual R2:** a stream that honours neither stays blocked until data or the end of the stream arrives. Cancelling the
 enumeration token yourself is different: that surfaces as `OperationCanceledException` and is never rewritten to `IOException` (`XCUT-1`). Beyond this one call
 the types are single-threaded (`SSE-18`): two threads pulling one reader or one stream is undefined.
 

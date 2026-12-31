@@ -62,6 +62,7 @@ public sealed partial class AssertionCatalogueTests
         ("transport-25.lazy-body", M, s_both),
         ("transport-25.large-round-trip", M, s_both),
         ("transport-25.dispose-releases", M, s_both),
+        ("transport-25.dispose-during-read-safe", M, s_both),
         ("transport-26.bodyless-methods", M, s_both),
         ("transport-27.inbound-downgrade", S, s_both),
         ("transport-28.file-range-replayable", S, s_both),
@@ -80,9 +81,9 @@ public sealed partial class AssertionCatalogueTests
     private static IReadOnlyList<ConformanceAssertion> All => TransportSuite.Assertions;
 
     [Fact]
-    public void The_catalogue_is_the_44_named_assertions_in_the_design_order()
+    public void The_catalogue_is_the_45_named_assertions_in_the_design_order()
     {
-        Assert.Equal(44, All.Count);
+        Assert.Equal(45, All.Count);
         Assert.Equal(s_expected.Select(e => e.Name), All.Select(a => a.Name));
         Assert.Equal(All.Count, All.Select(a => a.Name).Distinct(StringComparer.Ordinal).Count());
     }

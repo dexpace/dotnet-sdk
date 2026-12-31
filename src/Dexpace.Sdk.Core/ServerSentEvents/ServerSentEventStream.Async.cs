@@ -71,7 +71,7 @@ public sealed partial class ServerSentEventStream
         CancellationTokenSource? linked = null;
         try
         {
-            linked = CancellationTokenSource.CreateLinkedTokenSource(callerToken, _closing.Token);
+            linked = CancellationTokenSource.CreateLinkedTokenSource(callerToken, _closingToken);
             var stream = await _response.Body.OpenReadAsync(linked.Token).ConfigureAwait(false);
             RegisterOpened(stream);
             return (linked, new ServerSentEventReader(stream, _maxLineBytes, _maxEventBytes));

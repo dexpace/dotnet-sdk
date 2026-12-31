@@ -67,7 +67,7 @@ public sealed partial class ServerSentEventStream
     {
         try
         {
-            var stream = _response.Body.OpenRead(_closing.Token);
+            var stream = _response.Body.OpenRead(_closingToken);
             RegisterOpened(stream);
             return new ServerSentEventReader(stream, _maxLineBytes, _maxEventBytes);
         }

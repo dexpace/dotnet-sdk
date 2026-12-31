@@ -105,6 +105,16 @@ The first publish itself is held on the lead's actions (nuget.org organisation a
   **Breaking:** owned and DI transports no longer store `Set-Cookie` across calls, and `SystemNetHttpClient(HttpMessageHandler)` rejects a
   primary `SocketsHttpHandler`/`HttpClientHandler` whose `UseCookies` is left at `true` (set `UseCookies = false`, or opt in explicitly with
   `SystemNetHttpClientOptions.AllowCookies = true`).
+- **Disposing a response during a read closes the connection instead of draining and pooling it** (#181, #149; `TRANSPORT-25`, `TRANSPORT-7`,
+  `SSE-31`). `SystemNetHttpClient.CreatePrimaryHandler` now sets `SocketsHttpHandler.MaxResponseDrainSize = 0` (inherited by the owned
+  `SystemNetHttpClient` and the DI named client from `AddDexpaceClient`), so disposing a response while another thread is reading it closes the
+  connection at once instead of draining the remaining bytes and returning the connection to the pool with the first reader still attached (#181),
+  and disposing a blocking chunked `ServerSentEventStream` from another thread unblocks the reader promptly instead of waiting for the 2 s
+  `ResponseDrainTimeout` (#149). `HttpResponseMessageBody` now cancels a per-body token linked into `DisposalAwareStream.ReadAsync` and
+  `CopyToAsync` before disposing the underlying `HttpResponseMessage`, and `ServerSentEventStream` caches its `_closing` token at construction to
+  avoid racing `_closing.Dispose()`. Added conformance assertion `transport-25.dispose-during-read-safe` (`Dexpace.Sdk.Conformance`, 45 transport
+  assertions total) with negative controls, permanent wire tests (`DisposeDuringReadSecurityTests`, `SseDisposeWireTests`), Rule 15 in
+  `docs/sdk-documentation/write-a-transport.md`, and borrowed-handler drain documentation in `transport.md`, `sse.md` and `dependency-injection.md`.
 
 ### Security
 

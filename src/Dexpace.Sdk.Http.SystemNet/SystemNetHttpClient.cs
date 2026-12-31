@@ -30,17 +30,18 @@ namespace Dexpace.Sdk.Http.SystemNet;
 /// <list type="table">
 /// <listheader><term>Constructor</term><description>Native client, handler, proxy, cookies</description></listheader>
 /// <item><term><c>()</c>, <c>(ILogger)</c>, <c>(SystemNetHttpClientOptions)</c></term><description>
-/// Owned: the transport builds a <c>SocketsHttpHandler</c> with <c>AllowAutoRedirect = false</c> and
-/// <c>UseCookies = options.AllowCookies</c> (<see langword="false"/> by default), and disposes it with the transport.
-/// <see cref="SystemNetHttpClientOptions.Proxy"/> installs the proxy; with none the connection is direct.</description></item>
+/// Owned: the transport builds a <c>SocketsHttpHandler</c> with <c>AllowAutoRedirect = false</c>,
+/// <c>UseCookies = options.AllowCookies</c> (<see langword="false"/> by default), and <c>MaxResponseDrainSize = 0</c>, and
+/// disposes it with the transport. <see cref="SystemNetHttpClientOptions.Proxy"/> installs the proxy; with none the connection
+/// is direct.</description></item>
 /// <item><term><c>(HttpMessageHandler)</c>, <c>(HttpMessageHandler, SystemNetHttpClientOptions)</c></term><description>
 /// The transport owns the <c>HttpClient</c> it builds over your handler and never disposes or changes the handler. A chain
 /// whose primary handler follows redirects, or keeps a cookie jar (<c>UseCookies = true</c>) without
 /// <see cref="SystemNetHttpClientOptions.AllowCookies"/> set to <see langword="true"/>, is rejected with
-/// <see cref="ArgumentException"/>. The handler keeps its own proxy.</description></item>
+/// <see cref="ArgumentException"/>. The handler keeps its own proxy and response-drain settings.</description></item>
 /// <item><term><c>(HttpClient)</c>, <c>(HttpClient, ILogger)</c>, <c>(HttpClient, SystemNetHttpClientOptions)</c></term><description>
-/// Borrowed: your client is never disposed or changed. Its handler keeps its own proxy and cookie jar, neither of which
-/// can be inspected or changed here.</description></item>
+/// Borrowed: your client is never disposed or changed. Its handler keeps its own proxy, cookie jar and response-drain settings,
+/// none of which can be inspected or changed here.</description></item>
 /// </list>
 /// <para>
 /// A <see cref="SystemNetHttpClientOptions.Proxy"/> passed with a handler or a client throws <see cref="ArgumentException"/>:
@@ -514,14 +515,19 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
     }
 
     // TRANSPORT-1: the SDK-managed client never follows a redirect; the pipeline's RedirectPolicy does. TRANSPORT-29: cookies are
-    // disabled by default (UseCookies = options.AllowCookies) so callers sharing one client never share a cookie jar. With no proxy
-    // in the options the handler goes direct (UseProxy = false, Proxy = null), so the runtime's process-wide default proxy, which
-    // reads HTTP(S)_PROXY and NO_PROXY, is never consulted (CFG-28, P8b-4); with one, an adapter over ProxyOptions is installed.
-    // The handler's own Credentials stay unset, so a proxy credential can only answer a 407 from that proxy (TRANSPORT-30).
+    // disabled by default (UseCookies = options.AllowCookies) so callers sharing one client never share a cookie jar.
+    // TRANSPORT-25, TRANSPORT-7 (#181, #149): MaxResponseDrainSize = 0 stops SocketsHttpHandler from draining an unread body
+    // on dispose and returning a connection with an active reader to the pool (or delaying a blocking reader for the 2 s
+    // ResponseDrainTimeout). With no proxy in the options the handler goes direct (UseProxy = false, Proxy = null), so the
+    // runtime's process-wide default proxy, which reads HTTP(S)_PROXY and NO_PROXY, is never consulted (CFG-28, P8b-4); with
+    // one, an adapter over ProxyOptions is installed. The handler's own Credentials stay unset, so a proxy credential can only
+    // answer a 407 from that proxy (TRANSPORT-30).
     /// <summary>
     /// Builds the <c>SocketsHttpHandler</c> the owned construction uses, so a factory-built handler chain starts from the same
     /// invariants: it never follows a redirect (TRANSPORT-1), it disables the shared cookie jar unless
-    /// <see cref="SystemNetHttpClientOptions.AllowCookies"/> is <see langword="true"/> (TRANSPORT-29), it goes direct unless
+    /// <see cref="SystemNetHttpClientOptions.AllowCookies"/> is <see langword="true"/> (TRANSPORT-29), it disables response
+    /// draining on dispose (<c>MaxResponseDrainSize = 0</c>) so disposing a response with an active reader closes the connection
+    /// promptly rather than returning it to the pool (TRANSPORT-25, TRANSPORT-7), it goes direct unless
     /// <see cref="SystemNetHttpClientOptions.Proxy"/> is set (CFG-28), its server <c>Credentials</c> stay unset so a proxy
     /// credential can only answer a 407 (TRANSPORT-30), and its <c>PlaintextStreamFilter</c> is set to a pass-through that stops
     /// the handler's own re-send of a request whose connection ends before any response byte (TRANSPORT-2; do not replace the
@@ -546,7 +552,14 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
     {
         ArgumentNullException.ThrowIfNull(options);
         var proxy = options.Proxy is { } configured ? new ProxyOptionsWebProxy(configured) : null;
-        var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = options.AllowCookies, UseProxy = proxy is not null, Proxy = proxy };
+        var handler = new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = options.AllowCookies,
+            MaxResponseDrainSize = 0,
+            UseProxy = proxy is not null,
+            Proxy = proxy,
+        };
 
         // TRANSPORT-2 (P11-12): the handler re-sends a body-less request whose connection ends before any response byte, with no switch
         // to stop it. This pass-through filter turns that end of stream into the IOException the runtime raises otherwise, so the SDK's

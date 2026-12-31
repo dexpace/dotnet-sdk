@@ -23,6 +23,8 @@ internal sealed class HttpResponseMessageBody : ResponseBody
     private const string ClosedMessage = "This response body was disposed, so its stream is no longer available.";
 
     private readonly HttpResponseMessage _message;
+    private readonly CancellationTokenSource _disposing = new();
+    private readonly CancellationToken _disposingToken;
     private Stream? _stream;
     private SemaphoreSlim? _opening;
     private int _closed;
@@ -30,6 +32,7 @@ internal sealed class HttpResponseMessageBody : ResponseBody
     public HttpResponseMessageBody(HttpResponseMessage message)
     {
         _message = message;
+        _disposingToken = _disposing.Token;
         // TRANSPORT-27: an inbound Content-Type the model cannot parse (HttpClient accepts `text/plain; foo`) is
         // "no media type", never a failed response.
         ContentType = MediaType.TryParse(message.Content.Headers.ContentType?.ToString(), out var mediaType)
@@ -110,7 +113,7 @@ internal sealed class HttpResponseMessageBody : ResponseBody
             ThrowIfClosed();
         }
 
-        var handle = new DisposalAwareStream(obtained);
+        var handle = new DisposalAwareStream(obtained, _disposingToken);
         Volatile.Write(ref _stream, handle);
         return handle;
     }
@@ -123,12 +126,30 @@ internal sealed class HttpResponseMessageBody : ResponseBody
         }
     }
 
+    // TRANSPORT-25, TRANSPORT-7 (#181): cancel any asynchronous read linked to this body BEFORE disposing _message, so the
+    // native stream aborts the active read rather than draining and returning a still-read connection to the pool.
     protected override void Dispose(bool disposing)
     {
         Volatile.Write(ref _closed, 1);
         if (disposing)
         {
-            _message.Dispose();
+            try
+            {
+                _disposing.Cancel();
+            }
+            catch (Exception ex) when (!ExceptionFacts.IsFatal(ex))
+            {
+                // A callback registered on the token threw. Disposing the message still releases the connection.
+            }
+
+            try
+            {
+                _message.Dispose();
+            }
+            finally
+            {
+                _disposing.Dispose();
+            }
         }
 
         base.Dispose(disposing);

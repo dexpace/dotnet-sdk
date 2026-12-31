@@ -75,6 +75,7 @@ public sealed partial class ServerSentEventStream : IAsyncEnumerable<ServerSentE
     private readonly int _maxEventBytes;
     private readonly ILogger? _logger;
     private readonly CancellationTokenSource _closing = new();
+    private readonly CancellationToken _closingToken;
     private Stream? _opened;
     private int _closed;
     private int _released;
@@ -86,6 +87,7 @@ public sealed partial class ServerSentEventStream : IAsyncEnumerable<ServerSentE
         _maxLineBytes = maxLineBytes;
         _maxEventBytes = maxEventBytes;
         _logger = logger;
+        _closingToken = _closing.Token;
     }
 
     /// <summary>What a call to <see cref="Dispose"/> or <see cref="DisposeAsync"/> found, decided once by <see cref="BeginClose"/>.</summary>
