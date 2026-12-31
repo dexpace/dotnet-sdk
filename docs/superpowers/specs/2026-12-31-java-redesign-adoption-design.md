@@ -1,7 +1,8 @@
 # What the .NET SDK should take from the java-sdk redesign
 
 **Status:** second version, revised after six independent reviews. For the lead's decision. No source file is changed by it.
-**Written against:** `dotnet-sdk@6134342` and `java-sdk@a3e09f0`. The redesign is `java-sdk@09c543e` (#601 there) and the commits after it.
+**Tracking issue:** #188, with one issue per step.
+**Written against:** `dotnet-sdk@6134342` and `java-sdk@a3e09f0`. The redesign is `java-sdk@09c543e` (pull request 601 there) and the commits after it.
 
 ## The answer
 
@@ -39,17 +40,24 @@ version was wrong in these places:
 The defects and gaps are filed as #135 to #187. Each names the revision, a reproduction and the observed result. #181 to #187 carry the `security` label and come first.
 The lead chose to file those publicly, as #17 and #18 were, because nothing is published.
 
-| Package | Issues |
-|---|---|
-| A. Trust boundary | #164, #180, **#183**, **#186** |
-| B. Authentication | #144, #145, #146, #147, #168, **#187** |
-| C. Policy contract | #137, #153, #156, #158 |
-| D. Options and deadlines | #138 to #143, #162, #166, #176, #177, #179 |
-| E. Deletions | #135 |
-| F. Bodies and telemetry | #136, #148, #149, #159, #163, #165, #167, **#181**, **#185** |
-| G. Public surface | #150, #151, #152, #154, #155, #157, #160, #161, #169, #170, #171, #172, #175, #178 |
-| Process | #173, #174 |
-| No package: fix at once | **#182**, **#184** |
+| Step | Issue | Contains |
+|---|---|---|
+| 1. Security and stand-alone defects | #189 | #148, #149, #150, #159, #160, #161, #163, #175, **#181**, **#182**, **#184**, **#185**, **#186** |
+| 2. The generated client | #190 | |
+| 3. The specification | #191 | #141, #147, #162, #174 |
+| 4. The allocation budget | #173 | |
+| 5. Package E, deletions | #192 | #135 |
+| 6. Options on the default pipeline | #193 | |
+| 7. Package A, trust boundary | #194 | #164, #180, **#183** |
+| 8. Package B, authentication | #195 | #168, **#187** |
+| 9. The token fetch | #196 | #144, #145, #146 |
+| 10. Package D, options and deadlines | #197 | #138, #139, #140, #142, #143, #165, #166, #176, #177, #179 |
+| 11. Package C, policy contract | #198 | #137, #151, #152, #153, #156, #158 |
+| 12. Re-sending a `POST` | #199 | |
+| 13. Package G, breaking changes | #200 | #154, #155, #157, #167, #169, #172, #178 |
+| 14. Package G, renames | #201 | |
+| 15. Package F, body logging | #202 | #136 |
+| 16. Additive work | #203 | #170, #171 |
 
 ## The packages
 
@@ -133,7 +141,7 @@ A policy that sends again must still dispose the response it replaces. That stay
 |---|---|---|---|
 | `OverallTimeout` | the call, including the body when the SDK reads it (typed calls, pages) | none | client, call |
 | `AttemptTimeout` | one send, to the headers | 100 s, moved here from the transport | client, call |
-| `ReadTimeout` | the longest gap between two body reads (package F) | 100 s, off for `text/event-stream` | client, call |
+| `ReadTimeout` | the longest gap between two body reads | 100 s, off for `text/event-stream` | client, call |
 
 One rule for all three: `null` means "use the next level's value", and `Timeout.InfiniteTimeSpan` means "none". The pipeline resolves them once. It gives the transport the
 effective attempt value and clears the overall one, because two layers arming the same deadline race. The transport's own `Timeout` applies only without a pipeline.
@@ -166,10 +174,10 @@ effective attempt value and clears the overall one, because two layers arming th
 
 - **Body logging** records what the caller reads and writes one event at the end. On dispose it cancels the read, releases the stream, and then logs from a copy taken under a lock. The event carries the
   attempt's trace ids as explicit keys, since the span has ended by then.
-- **`ReadTimeout`.** On the asynchronous face, cancel the read. On the synchronous face, end the read from the reader's own side, with a receive timeout in the stream filter the SDK
+- **Bounding a read,** for `ReadTimeout` and for error bodies. On the asynchronous face, cancel the read. On the synchronous face, end the read from the reader's own side, with a receive timeout in the stream filter the SDK
   already installs. Never dispose a response under a read that is still running (#181). Over a borrowed `HttpClient` the synchronous limit cannot be kept, and the documentation says so.
 - **Metrics.** The two instruments that duplicate `System.Net.Http` are the only two the SDK has. Replace them with one operation duration that carries attempts and outcome, so the
-  meter does not end up empty.
+  meter does not end up empty. Metric names are a contract, so this part lands before the first publish.
 - **One error classification** serves spans, metrics and logs, and one line is logged per retry.
 
 ### G. The public surface (medium value, M)
@@ -219,26 +227,27 @@ is safe, because `CreateDefault` stamps one on every `POST`.
    | G | `PIPE-26` |
    | #141, #147 | `RETRY-21` and `RECOV-24`, `AUTH-14` |
 
-2. **The trust rule.** Four rows of a permanent `Security` test assert that an unknown custom header survives a cross-origin redirect. A safe list withholds it. *Recommended:* accept the stricter rule and change that one
+2. **The trust rule (#194).** Four rows of a permanent `Security` test assert that an unknown custom header survives a cross-origin redirect. A safe list withholds it. *Recommended:* accept the stricter rule and change that one
    assertion. The alternative is a list of secret names, which always trails real APIs. Decide too whether a pipeline with auth and no `BaseAddress` is refused or only warned about; *recommended:* a warning.
 3. **Errors by default (#178).** `CreateDefault` returns a 4xx or 5xx as an ordinary response, so an event stream over a 401 looks empty. *Recommended:* map errors by default, with an opt-out.
-4. **Re-sending a `POST`.** The default repeats any request with a replayable body. *Recommended:* only when the operation says the API honours the key, stated on `OperationDescriptor`. It departs from
+4. **Re-sending a `POST` (#199).** The default repeats any request with a replayable body. *Recommended:* only when the operation says the API honours the key, stated on `OperationDescriptor`. It departs from
    `RETRY-5`, so make it a change of its own.
 5. **What goes before the first publish.** *Recommended:* split by kind of change, not by package. Before: the defects, the deletions, new abstract members, removed or renamed members, changed defaults, the trust rule, and
-   metric names. After: everything purely additive. `0.1.0-alpha.1` can also be published as soon as the defects are fixed, with the breaks following in `0.2`.
+   metric names, which is steps 1 to 14. After: everything purely additive. `0.1.0-alpha.1` can also be published as soon as the defects are fixed, with the breaks following in `0.2`.
 
 ## Order
 
-1. #181, #182, #184, #185 and #186, then the other defects that need no ruling. #183 is closed by package A; until B lands, document the limit in #187.
-2. A hand-written "generated" client against today's API, kept compiling through every later step. It needs two API keys, a token fetch, a pager with a link in the body, a 204, a download, an event stream, a
-   deadline on one call, and DI.
-3. Decision 1, with the gates and their self-tests. Then #141 and #147.
-4. The allocation test (#173), at today's numbers.
-5. E, starting with the store.
-6. `CreateDefaultBuilder` and options on `CreateDefault`, then A and B together.
-7. The detached token fetch, then D, then C with `ConfigurePipeline`.
-8. The renames, alone in one pull request, and the first publish.
-9. F and the additive work.
+The steps are numbered as in [Tracked work](#tracked-work).
+
+- **Steps 1, 2, 4, 6 and 9 can start now.** None of them waits for a ruling. In step 1, #181 comes first: the other limits on body reads depend on it.
+- **Step 3 needs decision 1,** and everything that departs from a vendored requirement waits for it.
+- **Step 5 starts with the store,** and comes before the packages that touch the same files.
+- **Steps 7 and 8 are designed together,** because both rewrite `AuthorizationPolicy`. They need step 6.
+- **Step 10 needs step 9,** because short deadlines make the token defect worse. Step 11 needs step 8.
+- **Steps 13 and 14 are the last before the first publish.** The renames go alone in one pull request.
+- **Steps 15 and 16 can follow the publish.**
+
+The generated client from step 2 keeps compiling through all of them.
 
 Each step becomes a phase with its own design, plan and checklist, numbered from 13: the coverage gate orders phases by number alone and would treat a new `phase1` as older than the
 MVP's. Record API changes in `PublicAPI.Unshipped.txt`, with `*REMOVED*` lines, and fold them into `Shipped` once before the tag. Ledger citations are re-derived in the pull request that moves them; there are about
