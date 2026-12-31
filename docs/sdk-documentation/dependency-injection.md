@@ -76,7 +76,7 @@ Keys are relative to the section, case-insensitive and `:`-separated (`Dexpace__
 | `Auth:TokenRefreshMargin` | `AuthCredentials.TokenRefreshMargin` | duration |
 
 Code-only, never read from configuration: `RedirectOptions.Predicate`, `SystemNetHttpClientOptions.Logger` and `TimeProvider` (the container supplies them),
-`ProxyOptions.ChallengeCredentials` and `AuthCredentials.Token` (use `ConfigureCredentials`). A drift test fails the build when a record gains a member that is neither keyed nor code-only.
+`SystemNetHttpClientOptions.AllowCookies` (enabling a shared cookie jar is an explicit code opt-in via `ConfigureTransport`), `ProxyOptions.ChallengeCredentials` and `AuthCredentials.Token` (use `ConfigureCredentials`). A drift test fails the build when a record gains a member that is neither keyed nor code-only.
 
 **Grammars** (`CFG-5` to `CFG-7`; P9-8, P9-27, P9-29). Every scalar is trimmed of ASCII whitespace first, and an empty value is then absent.
 
@@ -114,13 +114,13 @@ and a pipeline rebuilt mid-flight would orphan the token cache and the transport
 **Combinations the records accept do not fail** (P9-10): `BaseDelay` above `MaxDelay` waits `MaxDelay`; an `AttemptTimeout` above `OverallTimeout` never fires; a `Transport:Timeout` below `AttemptTimeout` bounds the
 attempt at the transport. Failing them only under DI would give one record two validities.
 
-## The named client and its transport (`TRANSPORT-1`, `-15`; P9-12 to P9-14; V3, V8, V9)
+## The named client and its transport (`TRANSPORT-1`, `-15`, `-29`; P9-12 to P9-14; V3, V8, V9)
 
 Per client the package calls `AddHttpClient("Dexpace.<name>")` and builds the transport from `IHttpMessageHandlerFactory.CreateHandler`, with the handler constructor
 `new SystemNetHttpClient(chain, options)`:
 
-- the **primary** is `SystemNetHttpClient.CreatePrimaryHandler(options)`: `AllowAutoRedirect = false`, direct unless a proxy was asked for, server credentials unset. The handler constructor walks the chain to the
-  primary and refuses one that follows redirects, so a caller who substitutes a default `SocketsHttpHandler` through `builder.HttpClient.ConfigurePrimaryHttpMessageHandler` fails at first resolution naming `AllowAutoRedirect`;
+- the **primary** is `SystemNetHttpClient.CreatePrimaryHandler(options)`: `AllowAutoRedirect = false`, `UseCookies = options.AllowCookies` (`false` by default, so no shared cookie jar leaks `Set-Cookie` across callers), direct unless a proxy was asked for, server credentials unset. The handler constructor walks the chain to the
+  primary and refuses one that follows redirects or (unless `AllowCookies = true` via `ConfigureTransport`) keeps a shared cookie jar, so a caller who substitutes a default `SocketsHttpHandler` through `builder.HttpClient.ConfigurePrimaryHttpMessageHandler` fails at first resolution naming `AllowAutoRedirect` (or `UseCookies` when redirects are off);
 - **`RemoveAllLoggers()`**: the factory's logging handlers write the request URI with its path verbatim at `Information`, beside the SDK's own redacted `http.request`/`http.response` events (`OBS-11` to `OBS-18`). The SDK's events
   are the one HTTP log stream; add the factory's back on `builder.HttpClient` if you want them;
 - **an infinite handler lifetime** with `Transport:PooledConnectionLifetime` (default 2 minutes): the transport is a singleton holding one chain for the process, so the factory's rotation could never reach it, and the pooled-connection

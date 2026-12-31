@@ -21,7 +21,7 @@ public interface IHttpClient : IDisposable
 There is no registration step. A conforming object is a valid transport; you pass it to `DexpacePipeline.CreateDefault(transport)` or to `PipelineBuilder.Build(transport)` (or, under dependency injection, to
 `UseTransport(...)` on the client builder). Write one when the reference transport does not fit: a different HTTP stack, an in-process loopback, a recording double, an instrumented wrapper. Most needs
 are smaller than a transport. A custom `DelegatingHandler`, a proxy, a certificate or an HTTP/2 setting belongs under `SystemNetHttpClient(HttpMessageHandler)`, which keeps every rule below for you
-(it checks that the primary handler does not follow redirects, and never disposes a handler you keep). A test double is `DelegateHttpClient.Create(...)`
+(it checks that the primary handler does not follow redirects and does not keep a shared cookie jar unless opted in, and never disposes a handler you keep). A test double is `DelegateHttpClient.Create(...)`
 ([`seams.md`](./seams.md)). Write a transport when you adapt a different native client.
 
 ## Which face
@@ -77,7 +77,7 @@ internal sealed class EchoTransport : IAsyncHttpClient
 Note `AddInbound`, not `Add`: a header a server sent is accepted leniently (an obs-text byte survives), and only a control character is refused. The strict setter on a real server's headers makes a response with
 an obs-text byte unreadable.
 
-## Thirteen rules a real transport must follow
+## Fourteen rules a real transport must follow
 
 The contract is the spec chapter above. These are the clauses that are easy to get wrong, in the form the .NET reference transport meets them.
 
@@ -140,6 +140,10 @@ A file body is replayable and must put exactly its range on the wire; write it t
 transport is built (a warning naming the feature and never a value, or an `ArgumentException`) rather than on the first send. A proxy credential is answered only to a matching proxy's `407`, never to an
 origin's `401`, and is never logged.
 
+**14. Never store or share cookies across calls** (`TRANSPORT-29`). A transport shared across callers must not keep a shared cookie jar (`UseCookies = false` on `SocketsHttpHandler`), and must send only the
+cookies the caller placed on the request. Storing `Set-Cookie` responses leaks one caller's session onto another caller's request. The reference transport turns `UseCookies` off on the handler it builds and
+refuses a passed-in primary handler with `UseCookies = true` unless the caller opts in explicitly with `SystemNetHttpClientOptions.AllowCookies = true`.
+
 ## Prove it
 
 Do not hand-roll the assertions. `Dexpace.Sdk.Conformance` holds the suite the reference transport runs against both of its constructions and a raw-socket client runs as the kit's own driver
@@ -191,7 +195,7 @@ internal sealed class CountingTransport(IAsyncHttpClient inner) : IAsyncHttpClie
 }
 ```
 
-Run as written (measured on 2026-10-26), the report is green with 37 passed, the one waiver used and 30 results `NotExercised`: the blocking face, which the subject does not supply, and the five hooks below. That is
+Run as written, the report is green with 38 passed, the one waiver used and 31 results `NotExercised`: the blocking face, which the subject does not supply, and the five hooks below. That is
 the difference between a green report and a complete proof, and it is why a driver pins the list it leaves unexercised.
 
 In a test project the same call is one xUnit theory over `TransportSuite.Assertions`, one case per (assertion, face): the repository's own driver is `SystemNetConformanceTests` in
@@ -218,7 +222,7 @@ The pieces below are `internal` to `Dexpace.Sdk.Http.SystemNet`; they are not a 
 | `CallDeadline.cs` | 7: the per-call deadline over a `TimeProvider`, linked with the caller's token |
 | `ResendCapture.cs`, `CapturingStream.cs` | 2: the bounded capture and replay of a single-use body |
 | `HttpResponseMessageBody.cs`, `DisposalAwareStream.cs` | 9: the lazy body, and the release on close |
-| `HandlerChain.cs` | 1: the check that a caller's handler chain does not follow redirects, without changing it |
+| `HandlerChain.cs` | 1 and 14: the check that a caller's handler chain does not follow redirects or keep a shared cookie jar (unless opted in), without changing it |
 | `NativeDisposal.cs` | 9: disposing a native response on a path where a failure is already in flight, attaching a dispose failure to the primary and never replacing it |
 | `SystemNetHttpClient.cs` | 10: the four constructors and who owns what |
 | `ProxyOptionsWebProxy.cs`, `ProxyWarnings.cs` | 13: the proxy over `ProxyOptions`, and the construction-time warnings |

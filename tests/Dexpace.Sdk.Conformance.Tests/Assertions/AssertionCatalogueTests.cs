@@ -66,6 +66,7 @@ public sealed partial class AssertionCatalogueTests
         ("transport-27.inbound-downgrade", S, s_both),
         ("transport-28.file-range-replayable", S, s_both),
         ("transport-29.concurrent-no-crosstalk", M, s_both),
+        ("transport-29.no-cookie-jar", M, s_both),
         ("transport-30.proxy-discoverable-no-leak", S, s_async),
         ("async-1.single-non-null-response", M, s_async),
         ("async-20.late-cancel-leaves-response-open", M, s_async),
@@ -79,9 +80,9 @@ public sealed partial class AssertionCatalogueTests
     private static IReadOnlyList<ConformanceAssertion> All => TransportSuite.Assertions;
 
     [Fact]
-    public void The_catalogue_is_the_43_named_assertions_in_the_design_order()
+    public void The_catalogue_is_the_44_named_assertions_in_the_design_order()
     {
-        Assert.Equal(43, All.Count);
+        Assert.Equal(44, All.Count);
         Assert.Equal(s_expected.Select(e => e.Name), All.Select(a => a.Name));
         Assert.Equal(All.Count, All.Select(a => a.Name).Distinct(StringComparer.Ordinal).Count());
     }

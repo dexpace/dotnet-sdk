@@ -8,9 +8,9 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Dexpace.Sdk.Http.SystemNet;
 
 /// <summary>
-/// The settings of a <see cref="SystemNetHttpClient"/> that no <c>HttpClient</c> or handler carries: its logger, proxy, default
-/// timeout, header-drop policy, re-send capture limit and clock (phase 8b, <c>TRANSPORT-5</c>, <c>-13</c>, <c>-18</c>,
-/// <c>-30</c>).
+/// The settings of a <see cref="SystemNetHttpClient"/> that no <c>HttpClient</c> or handler carries: its logger, proxy, cookie
+/// policy, default timeout, header-drop policy, re-send capture limit and clock (phase 8b, <c>TRANSPORT-5</c>, <c>-13</c>,
+/// <c>-18</c>, <c>-29</c>, <c>-30</c>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -62,6 +62,28 @@ public sealed record SystemNetHttpClientOptions
     /// </para>
     /// </remarks>
     public ProxyOptions? Proxy { get; init; }
+
+    /// <summary>
+    /// Whether the transport permits the underlying handler to keep a shared cookie jar across calls (<c>TRANSPORT-29</c>).
+    /// Defaults to <see langword="false"/>: <see cref="SystemNetHttpClient.CreatePrimaryHandler"/> sets <c>UseCookies = false</c>
+    /// so <c>Set-Cookie</c> responses are never stored or shared across callers, and
+    /// <see cref="SystemNetHttpClient(HttpMessageHandler, SystemNetHttpClientOptions)"/> refuses a primary
+    /// <c>SocketsHttpHandler</c> or <c>HttpClientHandler</c> whose <c>UseCookies</c> is <see langword="true"/> (its runtime default).
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Set <see langword="true"/> to opt in explicitly: on the owned construction, <see cref="SystemNetHttpClient.CreatePrimaryHandler"/>
+    /// sets <c>UseCookies = true</c>; on the handler-taking construction, a caller-supplied primary handler with
+    /// <c>UseCookies = true</c> (for example, returned from <see cref="SystemNetHttpClient.CreatePrimaryHandler"/> with
+    /// <c>UseCookies = true</c> or a custom <c>CookieContainer</c>) is accepted. Explicit <c>Cookie</c> headers placed on a
+    /// request by the caller are always sent regardless of this setting.
+    /// </para>
+    /// <para>
+    /// Over a borrowed <c>HttpClient</c>, the handler and its cookie jar cannot be inspected or changed (<c>TRANSPORT-15</c>);
+    /// setting <see langword="true"/> with a borrowed <c>HttpClient</c> throws <see cref="ArgumentException"/> at construction.
+    /// </para>
+    /// </remarks>
+    public bool AllowCookies { get; init; }
 
     /// <summary>
     /// The deadline applied to a call that carries no <c>RequestOptions.Timeout</c> (<c>TRANSPORT-5</c>), bounding the exchange

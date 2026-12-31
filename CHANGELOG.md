@@ -91,6 +91,21 @@ Not built, each with a trigger (`docs/first-release.md`, "Post-v1 packages"):
 
 The first publish itself is held on the lead's actions (nuget.org organisation and `Dexpace.*` prefix, trusted publishing, the `nuget` environment, the `main` ruleset): `docs/first-release.md`.
 
+### Phase 13 — security & transport hardening
+
+- **Clients no longer share a cookie jar across callers** (#182; `TRANSPORT-29`, `TRANSPORT-15`). `SystemNetHttpClient.CreatePrimaryHandler`
+  now sets `SocketsHttpHandler.UseCookies = options.AllowCookies` (`false` by default), so the owned `SystemNetHttpClient` and the DI named
+  client from `AddDexpaceClient` never store `Set-Cookie` responses or replay one caller's session cookie on another caller's request, while
+  continuing to send explicit `Cookie` headers placed on a request by the caller. Added `SystemNetHttpClientOptions.AllowCookies` (default
+  `false`, code-only in `Dexpace.Sdk.Extensions.DependencyInjection`, and rejected with `ArgumentException` on a borrowed `HttpClient`, whose
+  cookie jar cannot be inspected or changed). `SystemNetHttpClient(HttpMessageHandler, ...)` now rejects a primary `SocketsHttpHandler` or
+  `HttpClientHandler` with `UseCookies = true` unless `AllowCookies = true`, without mutating the handler. Added conformance assertion
+  `transport-29.no-cookie-jar` (`Dexpace.Sdk.Conformance`, 44 transport assertions total) with negative controls, permanent `Security` wire
+  tests (`CookieIsolationSecurityTests`, `NamedClientCookieIsolationWireTests`), and Rule 14 in `docs/sdk-documentation/write-a-transport.md`.
+  **Breaking:** owned and DI transports no longer store `Set-Cookie` across calls, and `SystemNetHttpClient(HttpMessageHandler)` rejects a
+  primary `SocketsHttpHandler`/`HttpClientHandler` whose `UseCookies` is left at `true` (set `UseCookies = false`, or opt in explicitly with
+  `SystemNetHttpClientOptions.AllowCookies = true`).
+
 ### Security
 
 Roadmap phase 1, defects S1–S9, each pinned by a `[Trait("Category", "Security")]` regression test in

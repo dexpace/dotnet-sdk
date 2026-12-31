@@ -21,7 +21,7 @@ public sealed class HandlerConstructorTests
     {
         using var handler = new SocketsHttpHandler();
 
-        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.ThrowIfFollowsRedirects(handler));
+        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.Validate(handler));
 
         Assert.Equal("handler", ex.ParamName);
         Assert.Contains("AllowAutoRedirect", ex.Message, StringComparison.Ordinal);
@@ -34,23 +34,68 @@ public sealed class HandlerConstructorTests
     {
         using var handler = new HttpClientHandler();
 
-        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.ThrowIfFollowsRedirects(handler));
+        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.Validate(handler));
 
         Assert.Equal("handler", ex.ParamName);
+        Assert.Contains("AllowAutoRedirect", ex.Message, StringComparison.Ordinal);
         Assert.True(handler.AllowAutoRedirect);
     }
 
     [Fact]
-    public void A_redirect_refusing_primary_is_accepted_and_left_alone()
+    public void A_cookie_storing_sockets_handler_is_rejected_naming_the_setting_and_the_requirement()
     {
-        using var sockets = new SocketsHttpHandler { AllowAutoRedirect = false };
-        using var client = new HttpClientHandler { AllowAutoRedirect = false };
+        using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
 
-        HandlerChain.ThrowIfFollowsRedirects(sockets);
-        HandlerChain.ThrowIfFollowsRedirects(client);
+        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.Validate(handler));
+
+        Assert.Equal("handler", ex.ParamName);
+        Assert.Contains("UseCookies", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("AllowCookies", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("TRANSPORT-29", ex.Message, StringComparison.Ordinal);
+        Assert.True(handler.UseCookies, "the check must not flip the caller's handler");
+    }
+
+    [Fact]
+    public void A_cookie_storing_client_handler_is_rejected_without_mutation()
+    {
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+
+        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.Validate(handler));
+
+        Assert.Equal("handler", ex.ParamName);
+        Assert.Contains("UseCookies", ex.Message, StringComparison.Ordinal);
+        Assert.True(handler.UseCookies);
+    }
+
+    [Fact]
+    public void A_cookie_storing_primary_is_accepted_when_allow_cookies_is_true_while_redirects_stay_rejected()
+    {
+        using var sockets = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = true };
+        using var client = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = true };
+        using var redirecting = new SocketsHttpHandler { AllowAutoRedirect = true, UseCookies = true };
+
+        HandlerChain.Validate(sockets, allowCookies: true);
+        HandlerChain.Validate(client, allowCookies: true);
+        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.Validate(redirecting, allowCookies: true));
+
+        Assert.Contains("AllowAutoRedirect", ex.Message, StringComparison.Ordinal);
+        Assert.True(sockets.UseCookies);
+        Assert.True(client.UseCookies);
+    }
+
+    [Fact]
+    public void A_redirect_refusing_and_cookie_free_primary_is_accepted_and_left_alone()
+    {
+        using var sockets = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false };
+        using var client = new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false };
+
+        HandlerChain.Validate(sockets);
+        HandlerChain.Validate(client);
 
         Assert.False(sockets.AllowAutoRedirect);
+        Assert.False(sockets.UseCookies);
         Assert.False(client.AllowAutoRedirect);
+        Assert.False(client.UseCookies);
     }
 
     [Theory]
@@ -60,7 +105,7 @@ public sealed class HandlerConstructorTests
     {
         using var chain = Wrap(new SocketsHttpHandler(), wrappers);
 
-        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.ThrowIfFollowsRedirects(chain));
+        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.Validate(chain));
 
         Assert.Contains("AllowAutoRedirect", ex.Message, StringComparison.Ordinal);
     }
@@ -68,11 +113,23 @@ public sealed class HandlerConstructorTests
     [Theory]
     [InlineData(1)]
     [InlineData(2)]
-    public void A_redirect_refusing_primary_under_delegating_handlers_is_accepted(int wrappers)
+    public void A_cookie_storing_primary_under_delegating_handlers_is_rejected(int wrappers)
     {
         using var chain = Wrap(new SocketsHttpHandler { AllowAutoRedirect = false }, wrappers);
 
-        HandlerChain.ThrowIfFollowsRedirects(chain);
+        var ex = Assert.Throws<ArgumentException>(() => HandlerChain.Validate(chain));
+
+        Assert.Contains("UseCookies", ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void A_redirect_refusing_primary_under_delegating_handlers_is_accepted(int wrappers)
+    {
+        using var chain = Wrap(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false }, wrappers);
+
+        HandlerChain.Validate(chain);
     }
 
     [Fact]
@@ -81,7 +138,7 @@ public sealed class HandlerConstructorTests
         // IHttpClientFactory assigns the primary later; HttpClient fails the first send by itself if none ever arrives.
         using var chain = new Passthrough();
 
-        HandlerChain.ThrowIfFollowsRedirects(chain);
+        HandlerChain.Validate(chain);
     }
 
     [Fact]
@@ -90,22 +147,22 @@ public sealed class HandlerConstructorTests
         using var unknown = new UnknownHandler();
         using var wrapped = Wrap(new UnknownHandler(), 1);
 
-        HandlerChain.ThrowIfFollowsRedirects(unknown);
-        HandlerChain.ThrowIfFollowsRedirects(wrapped);
+        HandlerChain.Validate(unknown);
+        HandlerChain.Validate(wrapped);
     }
 
     [Fact]
     public void A_very_deep_chain_is_walked_without_recursion()
     {
-        using var chain = Wrap(new SocketsHttpHandler { AllowAutoRedirect = false }, 1_000);
+        using var chain = Wrap(new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false }, 1_000);
 
-        HandlerChain.ThrowIfFollowsRedirects(chain);
+        HandlerChain.Validate(chain);
     }
 
     [Fact]
     public void A_null_handler_throws()
     {
-        Assert.Throws<ArgumentNullException>(() => HandlerChain.ThrowIfFollowsRedirects(null!));
+        Assert.Throws<ArgumentNullException>(() => HandlerChain.Validate(null!));
     }
 
     // The constructor: it borrows the handler, owns the HttpClient it builds over it, and refuses a redirect-following primary.
@@ -148,6 +205,20 @@ public sealed class HandlerConstructorTests
     }
 
     [Fact]
+    public void The_constructor_rejects_a_cookie_storing_handler_unless_allow_cookies_is_true()
+    {
+        using var handler = new SocketsHttpHandler { AllowAutoRedirect = false };
+
+        var ex = Assert.Throws<ArgumentException>(() => new SystemNetHttpClient(handler));
+
+        Assert.Contains("UseCookies", ex.Message, StringComparison.Ordinal);
+        Assert.True(handler.UseCookies);
+
+        using var optedIn = new SystemNetHttpClient(handler, new SystemNetHttpClientOptions { AllowCookies = true });
+        Assert.True(handler.UseCookies);
+    }
+
+    [Fact]
     public void A_null_handler_or_options_throws()
     {
         using var handler = new UnknownHandler();
@@ -175,6 +246,19 @@ public sealed class HandlerConstructorTests
             Assert.Contains("TRANSPORT-15", ex.Message, StringComparison.Ordinal);
             Assert.DoesNotContain("proxy.test", ex.Message, StringComparison.Ordinal);
         }
+    }
+
+    [Fact]
+    public void AllowCookies_with_a_borrowed_client_is_rejected_naming_the_option_and_the_requirement()
+    {
+        var withCookies = new SystemNetHttpClientOptions { AllowCookies = true };
+        using var client = new SystemHttpClient(new UnknownHandler());
+
+        var ex = Assert.Throws<ArgumentException>(() => new SystemNetHttpClient(client, withCookies));
+
+        Assert.Equal("options", ex.ParamName);
+        Assert.Contains("AllowCookies", ex.Message, StringComparison.Ordinal);
+        Assert.Contains("TRANSPORT-15", ex.Message, StringComparison.Ordinal);
     }
 
     private static HttpMessageHandler Wrap(HttpMessageHandler primary, int wrappers)

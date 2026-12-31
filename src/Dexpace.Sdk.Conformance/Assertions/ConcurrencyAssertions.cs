@@ -10,9 +10,9 @@ using static Dexpace.Sdk.Conformance.AssertionBuilder;
 namespace Dexpace.Sdk.Conformance;
 
 /// <summary>
-/// A transport shared by concurrent callers keeps their calls apart (<c>TRANSPORT-29</c>), and never re-sends a request behind
-/// the caller's back (<c>TRANSPORT-2</c>): not a single-use body, which cannot be written twice, and not a body-less request,
-/// which a native client re-sends silently when its connection ends before any response byte.
+/// A transport shared by concurrent callers keeps their calls apart and holds no shared cookie jar (<c>TRANSPORT-29</c>), and
+/// never re-sends a request behind the caller's back (<c>TRANSPORT-2</c>): not a single-use body, which cannot be written twice,
+/// and not a body-less request, which a native client re-sends silently when its connection ends before any response byte.
 /// </summary>
 internal static class ConcurrencyAssertions
 {
@@ -25,6 +25,7 @@ internal static class ConcurrencyAssertions
         yield return Define("transport-2.no-silent-resend", ["TRANSPORT-2"], RequirementLevel.Must, Both, NoSilentResendAsync);
         yield return Define("transport-2.bodyless-not-resent", ["TRANSPORT-2"], RequirementLevel.Must, Both, BodylessNotResentAsync);
         yield return Define("transport-29.concurrent-no-crosstalk", ["TRANSPORT-29", "SEAM-12", "ASYNC-22"], RequirementLevel.Must, Both, ConcurrentNoCrosstalkAsync);
+        yield return Define("transport-29.no-cookie-jar", ["TRANSPORT-29"], RequirementLevel.Must, Both, NoCookieJarAsync);
     }
 
     // TRANSPORT-2, the spec's own conformance sentence ("with a single-use body and a first-attempt connection failure, assert the
@@ -128,6 +129,70 @@ internal static class ConcurrencyAssertions
             Check.Equal(result.Body, result.Id, $"the response body delivered to the caller that sent {result.Id}");
             Check.Equal(result.Query, result.Expected, $"the request the response delivered to {result.Id} reports it answers");
         }
+
+        Check.NoFaults(server);
+    }
+
+    // TRANSPORT-29 (#182): a transport shared across callers must not store Set-Cookie responses in a shared cookie jar or replay
+    // them on later calls, while still sending explicit Cookie headers placed on a request by the caller.
+    private static async Task NoCookieJarAsync(SuiteContext context, CancellationToken cancellationToken)
+    {
+        var server = context.StartServer(request => request.Target switch
+        {
+            "/first" => LoopbackResponse.Status(200, "OK", [new("Set-Cookie", "session=ALICE; Path=/")], body: "first", keepAlive: true),
+            _ => LoopbackResponse.Ok("ok", keepAlive: true),
+        });
+        var transport = context.CreateTransport();
+
+        using (var first = await transport.ExpectResponseAsync(
+            Request.Get(server.Url("/first").AbsoluteUri),
+            "the first call whose response sets a cookie",
+            cancellationToken).ConfigureAwait(false))
+        {
+            _ = await first.ReadBodyAsync("the body of the first call", cancellationToken).ConfigureAwait(false);
+        }
+
+        using (var second = await transport.ExpectResponseAsync(
+            Request.Get(server.Url("/second").AbsoluteUri),
+            "a second call carrying no Cookie header",
+            cancellationToken).ConfigureAwait(false))
+        {
+            _ = await second.ReadBodyAsync("the body of the second call", cancellationToken).ConfigureAwait(false);
+        }
+
+        using (var third = await transport.ExpectResponseAsync(
+            Request.Get(server.Url("/third").AbsoluteUri).WithHeader("Cookie", "caller=1"),
+            "a third call carrying an explicit Cookie header",
+            cancellationToken).ConfigureAwait(false))
+        {
+            _ = await third.ReadBodyAsync("the body of the third call", cancellationToken).ConfigureAwait(false);
+        }
+
+        var recorded = server.Requests;
+        Check.Equal(recorded.Count, 3, "the requests the server received");
+
+        var secondCookies = Check.HeaderValues(recorded[1], "Cookie");
+        Check.True(
+            secondCookies.Count == 0,
+            "a transport must not keep a shared cookie jar or replay a previous response's Set-Cookie on a later call (TRANSPORT-29)",
+            "no Cookie header",
+            secondCookies.Any(static value => value.Contains("session=ALICE", StringComparison.Ordinal))
+                ? "a Cookie header carrying the stored Set-Cookie"
+                : "a Cookie header");
+
+        var thirdCookies = Check.HeaderValues(recorded[2], "Cookie");
+        var combined = string.Join("; ", thirdCookies);
+        Check.True(
+            thirdCookies.Count > 0
+                && combined.Contains("caller=1", StringComparison.Ordinal)
+                && !combined.Contains("session=ALICE", StringComparison.Ordinal),
+            "an explicit Cookie header set by the caller must be sent without any cookie stored from a previous response (TRANSPORT-29)",
+            "only the caller's Cookie header",
+            thirdCookies.Count == 0
+                ? "no Cookie header"
+                : combined.Contains("session=ALICE", StringComparison.Ordinal)
+                    ? "the stored Set-Cookie was sent alongside the caller's Cookie header"
+                    : "a Cookie header without the caller's cookie");
 
         Check.NoFaults(server);
     }
