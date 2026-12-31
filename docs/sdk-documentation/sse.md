@@ -27,22 +27,40 @@ core parses the stream you hand it and reports the server's `retry` hint and eac
 `FromResponse` takes the response a pipeline returned. **It owns that response from the call, success or failure** (`SSE-32`):
 
 ```csharp
+using Dexpace.Sdk.Core.Http.Common;
+using Dexpace.Sdk.Core.Http.Request;
+using Dexpace.Sdk.Core.Pipeline;
+using Dexpace.Sdk.Core.ServerSentEvents;
+using Dexpace.Sdk.Http.SystemNet;
+
+var cancellationToken = CancellationToken.None;
+await using var transport = new SystemNetHttpClient();
+using HttpPipeline pipeline = DexpacePipeline.CreateDefault(transport);
+
 var request = Request.Create(Method.Get, "https://api.example.com/events",
     new Headers.Builder().Add("Accept", "text/event-stream").Build());   // setting Accept is yours: core adds nothing
 
-await using var events = ServerSentEventStream.FromResponse(await pipeline.SendAsync(request, cancellationToken));
+var response = await pipeline.SendAsync(request, cancellationToken);
+await response.EnsureSuccessAsync(cancellationToken);                    // CreateDefault returns 4xx/5xx as responses
+await using var events = ServerSentEventStream.FromResponse(response);
 await foreach (var ev in events.WithCancellation(cancellationToken))
 {
     Console.WriteLine($"{ev.Event ?? "(no name)"}: {string.Join("\n", ev.Data)}");
 }
 ```
 
-If the response has no body to stream, `FromResponse` throws `ArgumentException` (`ParamName` `response`) **after disposing the response**,
-so the one-line shape above never leaks it. "No body" is a status of `204`, `205` or `304`; a `HEAD` request; a `Content-Length` of
-zero; or an absent body. The message names the reason and never the URL. There is no status or `Content-Type` check: the default
-pipeline's error mapping already throws on a `4xx` or `5xx`, servers mislabel event streams, and a convention like `Accept` stays out
-of core (`SSE-37`). An invalid `maxLineBytes` or `maxEventBytes` also disposes the response first. Nothing is read by `FromResponse` itself: the body
-opens at the first pull, so a stream you never enumerate only releases its response.
+If `EnsureSuccessAsync` throws on a `4xx` or `5xx`, it buffers up to 1 MiB of the error body into the `HttpResponseException`
+and disposes the response first. If the surviving response has no body to stream, `FromResponse` throws `ArgumentException`
+(`ParamName` `response`) **after disposing the response**, so neither the two-step shape above nor the one-line
+`FromResponse(await pipeline.SendAsync(...))` shape (when the pipeline itself installs `ErrorMappingPolicy`) leaks it. "No body"
+is a status of `204`, `205` or `304`; a `HEAD` request; a `Content-Length` of zero; or an absent body. The message names the
+reason and never the URL. There is no status or `Content-Type` check: `DexpacePipeline.CreateDefault` does **not** install
+`ErrorMappingPolicy` and returns `4xx`/`5xx` as ordinary `Response` values, so without calling
+`await response.EnsureSuccessAsync(cancellationToken)` (or adding `ErrorMappingPolicy` to the pipeline) an error response —
+such as a `401` JSON body — has no SSE fields and reads as an empty event stream. Servers also mislabel event streams, and a
+convention like `Accept` stays out of core (`SSE-37`). An invalid `maxLineBytes` or `maxEventBytes` also disposes the response
+first. Nothing is read by `FromResponse` itself: the body opens at the first pull, so a stream you never enumerate only releases
+its response.
 
 ### One stream, four views, one pass
 
@@ -245,6 +263,7 @@ while (!cancellationToken.IsCancellationRequested)
     try
     {
         var response = await pipeline.SendAsync(Request.Create(Method.Get, url, headers.Build()), cancellationToken);
+        await response.EnsureSuccessAsync(cancellationToken);
         await using var events = ServerSentEventStream.FromResponse(response);
         await foreach (var ev in events.WithCancellation(cancellationToken))
         {

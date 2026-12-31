@@ -125,6 +125,44 @@ so no thread blocks on a task. The bearer `401` evicts the rejected token only i
 one under the same lock, and retries once; if the provider hands back the rejected token, the `401` surfaces (`AUTH-36`).
 Claims challenges (continuous access evaluation) are not built: the retry re-fetches with the same `TokenRequestContext`.
 
+**One cache per pipeline — never rely on ambient per-user state.** `AccessTokenCache` is keyed strictly by
+`TokenRequestContext.CacheKey` (scopes and claims only, never by caller or user) and is shared by every caller that
+uses the same pipeline. A `TokenCredential` must therefore represent a single principal and must **not** read ambient
+per-user state (such as `AsyncLocal<T>`, `HttpContext`, or an on-behalf-of current-user context): on a shared
+pipeline, the first user's cached token is served to every subsequent user requesting the same scopes, and background
+refresh runs under `ExecutionContext.SuppressFlow`, where ambient state is absent anyway. In a multi-user application,
+share one transport (keeping connection pooling intact) and build one `HttpPipeline` per user; a pipeline never owns
+or disposes the transport (`PIPE-27`):
+
+```csharp
+using Dexpace.Sdk.Core.Auth;
+using Dexpace.Sdk.Core.Http.Request;
+using Dexpace.Sdk.Core.Pipeline;
+using Dexpace.Sdk.Core.Pipeline.Policies;
+using Dexpace.Sdk.Http.SystemNet;
+
+// Share one transport across users (for connection pooling); build one pipeline
+// per user so each user has an isolated AccessTokenCache.
+await using var transport = new SystemNetHttpClient();
+
+using HttpPipeline alice = DexpacePipeline.CreateDefault(
+    transport,
+    new BearerTokenAuthPolicy(new UserTokenCredential("alice"), "files.read"));
+
+using HttpPipeline bob = DexpacePipeline.CreateDefault(
+    transport,
+    new BearerTokenAuthPolicy(new UserTokenCredential("bob"), "files.read"));
+
+using var aliceResponse = await alice.SendAsync(Request.Get("https://api.example.com/files"), CancellationToken.None);
+using var bobResponse = await bob.SendAsync(Request.Get("https://api.example.com/files"), CancellationToken.None);
+
+internal sealed class UserTokenCredential(string userId) : TokenCredential
+{
+    public override ValueTask<AccessToken> GetTokenAsync(TokenRequestContext context, CancellationToken ct = default) =>
+        ValueTask.FromResult(new AccessToken($"token-for-{userId}", DateTimeOffset.UtcNow.AddHours(1)));
+}
+```
+
 ## Digest
 
 `DigestChallengeHandler` answers `Digest` challenges (RFC 7616): `MD5`, `MD5-sess`, `SHA-256`, `SHA-256-sess`, with `qop=auth`

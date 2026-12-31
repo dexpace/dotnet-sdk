@@ -241,7 +241,7 @@ item says how the port read it.
 | Item | IDs | Verdict | Disposition | Evidence |
 |---|---|---|---|---|
 | 1 | `CFG-15`, `RETRY-26` | confirmed | retain | Waits hold no thread and long ones are chunked (`src/Dexpace.Sdk.Core/Configuration/TimeProviderWaits.cs:69`) |
-| 2 | `NFR-11`, `SEAM-17` | narrowed | doc-corrected | No framework leaks (`tests/Dexpace.Sdk.Core.Tests/Architecture/Nfr11PublicSurfaceArchitectureTests.cs:19`); two documented sync-over-async defaults remain (`src/Dexpace.Sdk.Core/Pipeline/HttpPipelinePolicy.cs:63`, `src/Dexpace.Sdk.Core/Auth/TokenCredential.cs:47`) |
+| 2 | `NFR-11`, `SEAM-17` | narrowed | doc-corrected | No framework leaks (`tests/Dexpace.Sdk.Core.Tests/Architecture/Nfr11PublicSurfaceArchitectureTests.cs:19`); two documented sync-over-async defaults remain (`src/Dexpace.Sdk.Core/Pipeline/HttpPipelinePolicy.cs:63`, `src/Dexpace.Sdk.Core/Auth/TokenCredential.cs:56`) |
 | 3 | `SEAM-2` | confirmed | retain | Retiring a seam reads `SEAM-2` as constraining a retained concern; as entry 3 (`src/Dexpace.Sdk.Core/IO/CapturedBytes.cs:22`) |
 | 4 | `CFG-1` | narrowed | doc-corrected | The DI package reads the caller's section; tier order is the host's provider order, and the `Configure` transforms are the first tier (`src/Dexpace.Sdk.Extensions.DependencyInjection/DexpaceClientRegistration.cs:33`) |
 | 5 | `SEAM-30` | confirmed | retain | An orphaned response is closed once and never surfaces (`tests/Dexpace.Sdk.Core.Tests/Client/SyncToAsyncBridgeTests.cs:265`) |

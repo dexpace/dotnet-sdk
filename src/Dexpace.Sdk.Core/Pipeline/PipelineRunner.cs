@@ -8,8 +8,9 @@ using Dexpace.Sdk.Core.Http.Response;
 namespace Dexpace.Sdk.Core.Pipeline;
 
 /// <summary>
-/// The "continuation" continuation passed to each <see cref="HttpPipelinePolicy.ProcessAsync"/> and
-/// <see cref="HttpPipelinePolicy.Process"/> call. Invokes the policy at the continuation index and, past the last, the transport.
+/// The rest of the pipeline, passed to each <see cref="HttpPipelinePolicy.ProcessAsync"/> and
+/// <see cref="HttpPipelinePolicy.Process"/> call. Call it to continue; call it again to send again
+/// (disposing any earlier response you replace).
 /// </summary>
 /// <remarks>
 /// <para>
