@@ -31,9 +31,9 @@ namespace Dexpace.Sdk.Http.SystemNet;
 /// <listheader><term>Constructor</term><description>Native client, handler, proxy, cookies</description></listheader>
 /// <item><term><c>()</c>, <c>(ILogger)</c>, <c>(SystemNetHttpClientOptions)</c></term><description>
 /// Owned: the transport builds a <c>SocketsHttpHandler</c> with <c>AllowAutoRedirect = false</c>,
-/// <c>UseCookies = options.AllowCookies</c> (<see langword="false"/> by default), and <c>MaxResponseDrainSize = 0</c>, and
-/// disposes it with the transport. <see cref="SystemNetHttpClientOptions.Proxy"/> installs the proxy; with none the connection
-/// is direct.</description></item>
+/// <c>UseCookies = options.AllowCookies</c> (<see langword="false"/> by default), <c>MaxResponseDrainSize = 0</c>, and
+/// <c>PooledConnectionLifetime = TimeSpan.FromMinutes(2)</c>, and disposes it with the transport.
+/// <see cref="SystemNetHttpClientOptions.Proxy"/> installs the proxy; with none the connection is direct.</description></item>
 /// <item><term><c>(HttpMessageHandler)</c>, <c>(HttpMessageHandler, SystemNetHttpClientOptions)</c></term><description>
 /// The transport owns the <c>HttpClient</c> it builds over your handler and never disposes or changes the handler. A chain
 /// whose primary handler follows redirects, or keeps a cookie jar (<c>UseCookies = true</c>) without
@@ -571,20 +571,23 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
     // disabled by default (UseCookies = options.AllowCookies) so callers sharing one client never share a cookie jar.
     // TRANSPORT-25, TRANSPORT-7 (#181, #149): MaxResponseDrainSize = 0 stops SocketsHttpHandler from draining an unread body
     // on dispose and returning a connection with an active reader to the pool (or delaying a blocking reader for the 2 s
-    // ResponseDrainTimeout). With no proxy in the options the handler goes direct (UseProxy = false, Proxy = null), so the
-    // runtime's process-wide default proxy, which reads HTTP(S)_PROXY and NO_PROXY, is never consulted (CFG-28, P8b-4); with
-    // one, an adapter over ProxyOptions is installed. The handler's own Credentials stay unset, so a proxy credential can only
-    // answer a 407 from that proxy (TRANSPORT-30).
+    // ResponseDrainTimeout). #150: PooledConnectionLifetime = TimeSpan.FromMinutes(2) bounds connection lifetime so long-lived
+    // owned clients outside DI rotate pooled connections across DNS changes (the DI package inherits this default unless
+    // Transport:PooledConnectionLifetime is configured). With no proxy in the options the handler goes direct (UseProxy = false,
+    // Proxy = null), so the runtime's process-wide default proxy, which reads HTTP(S)_PROXY and NO_PROXY, is never consulted
+    // (CFG-28, P8b-4); with one, an adapter over ProxyOptions is installed. The handler's own Credentials stay unset, so a proxy
+    // credential can only answer a 407 from that proxy (TRANSPORT-30).
     /// <summary>
     /// Builds the <c>SocketsHttpHandler</c> the owned construction uses, so a factory-built handler chain starts from the same
     /// invariants: it never follows a redirect (TRANSPORT-1), it disables the shared cookie jar unless
     /// <see cref="SystemNetHttpClientOptions.AllowCookies"/> is <see langword="true"/> (TRANSPORT-29), it disables response
     /// draining on dispose (<c>MaxResponseDrainSize = 0</c>) so disposing a response with an active reader closes the connection
-    /// promptly rather than returning it to the pool (TRANSPORT-25, TRANSPORT-7), it goes direct unless
-    /// <see cref="SystemNetHttpClientOptions.Proxy"/> is set (CFG-28), its server <c>Credentials</c> stay unset so a proxy
-    /// credential can only answer a 407 (TRANSPORT-30), and its <c>PlaintextStreamFilter</c> is set to a pass-through that stops
-    /// the handler's own re-send of a request whose connection ends before any response byte (TRANSPORT-2; do not replace the
-    /// filter if you want that to hold).
+    /// promptly rather than returning it to the pool (TRANSPORT-25, TRANSPORT-7), it bounds pooled connection lifetime
+    /// (<c>PooledConnectionLifetime = TimeSpan.FromMinutes(2)</c>) so long-lived clients rotate connections across DNS changes,
+    /// it goes direct unless <see cref="SystemNetHttpClientOptions.Proxy"/> is set (CFG-28), its server <c>Credentials</c> stay
+    /// unset so a proxy credential can only answer a 407 (TRANSPORT-30), and its <c>PlaintextStreamFilter</c> is set to a
+    /// pass-through that stops the handler's own re-send of a request whose connection ends before any response byte
+    /// (TRANSPORT-2; do not replace the filter if you want that to hold).
     /// </summary>
     /// <param name="options">
     /// The transport's settings. Only <see cref="SystemNetHttpClientOptions.AllowCookies"/>,
@@ -610,6 +613,7 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
             AllowAutoRedirect = false,
             UseCookies = options.AllowCookies,
             MaxResponseDrainSize = 0,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
             UseProxy = proxy is not null,
             Proxy = proxy,
         };

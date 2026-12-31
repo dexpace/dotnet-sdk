@@ -171,6 +171,7 @@ public sealed class SystemNetHttpClientOptionsTests
         Assert.Null(seen.Proxy);
         Assert.False(seen.AllowAutoRedirect);
         Assert.False(seen.UseCookies);
+        Assert.Equal(TimeSpan.FromMinutes(2), seen.PooledConnectionLifetime);
     }
 
     [Fact]

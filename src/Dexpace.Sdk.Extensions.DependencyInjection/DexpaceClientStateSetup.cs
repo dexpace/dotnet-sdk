@@ -28,7 +28,7 @@ internal sealed class DexpaceClientStateSetup(DexpaceClientRegistration registra
         options.Failures.AddRange(configuration.Failures.Select(static failure => failure.ToString()));
         options.Options = Transform(options, configuration.Options, registration.OptionsTransforms, "Configure", static (transform, value) => transform(value));
         options.Transport = Transform(options, configuration.Transport, registration.TransportTransforms, "ConfigureTransport", static (transform, value) => transform(value));
-        options.PooledConnectionLifetime = configuration.PooledConnectionLifetime;
+        options.PooledConnectionLifetime = configuration.ConfiguredPooledConnectionLifetime;
         options.Credentials = TransformCredentials(options, configuration.Credentials);
     }
 

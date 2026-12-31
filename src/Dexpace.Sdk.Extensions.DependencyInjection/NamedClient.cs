@@ -63,7 +63,11 @@ internal static class NamedClient
         // CFG-28: the environment is read only when the caller asked, and only here, when the primary is built (P9-15).
         var proxy = registration.EnvironmentProxy is { } environment ? environment(logger) : state.Transport.Proxy;
         var handler = SystemNetHttpClient.CreatePrimaryHandler(state.Transport with { Proxy = proxy, Logger = logger, TimeProvider = ClockOf(provider) });
-        handler.PooledConnectionLifetime = state.PooledConnectionLifetime;
+        if (state.PooledConnectionLifetime is { } lifetime)
+        {
+            handler.PooledConnectionLifetime = lifetime;
+        }
+
         provider.GetRequiredKeyedService<PrimaryHandlerLease>(registration.Name).Track(handler);
         return handler;
     }
