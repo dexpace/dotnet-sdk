@@ -92,6 +92,20 @@ internal static class HttpSemanticConventions
         _ => null,
     };
 
+    /// <summary>
+    /// The <c>server.address</c> value for <paramref name="url"/>: <see cref="Uri.Host"/> with surrounding brackets
+    /// stripped for IPv6 literals, leaving IPv4, ASCII DNS and international domain names untouched.
+    /// </summary>
+    /// <param name="url">The request URL.</param>
+    /// <returns>The host value for span and metric tags.</returns>
+    internal static string ServerAddressValue(Uri url)
+    {
+        var host = url.Host;
+        return url.HostNameType == UriHostNameType.IPv6 && host.Length >= 2 && host[0] == '[' && host[^1] == ']'
+            ? host[1..^1]
+            : host;
+    }
+
     private static string[] BuildErrorStatuses()
     {
         var table = new string[200];

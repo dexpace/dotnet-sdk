@@ -141,7 +141,7 @@ internal struct AttemptTelemetry
 
         activity.SetTag(HttpSemanticConventions.UrlFull, scope.RedactedUrl);
         activity.SetTag(HttpSemanticConventions.UrlScheme, url.Scheme);
-        activity.SetTag(HttpSemanticConventions.ServerAddress, url.Host);
+        activity.SetTag(HttpSemanticConventions.ServerAddress, HttpSemanticConventions.ServerAddressValue(url));
         activity.SetTag(HttpSemanticConventions.ServerPort, url.Port);
 
         // The convention: SHOULD NOT be set on the first transmission.

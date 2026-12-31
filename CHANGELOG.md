@@ -91,6 +91,17 @@ Not built, each with a trigger (`docs/first-release.md`, "Post-v1 packages"):
 
 The first publish itself is held on the lead's actions (nuget.org organisation and `Dexpace.*` prefix, trusted publishing, the `nuget` environment, the `main` ruleset): `docs/first-release.md`.
 
+### Phase 13 — Security and stand-alone defects (#189)
+
+#### Fixed
+
+- **`server.address` strips surrounding brackets from IPv6 literals** (#159; `OBS-21`, `OBS-32`). Operation spans,
+  attempt spans and the HTTP client metrics (`http.client.request.duration`, `http.client.active_requests`) previously
+  recorded `Uri.Host` directly, reporting `[::1]` where `System.Net.Http` reports `::1`. All three call sites now use
+  `HttpSemanticConventions.ServerAddressValue`, stripping `[` and `]` for IPv6 literals (`[::1]` to `::1`,
+  `[2001:db8::1]` to `2001:db8::1`, `[fe80::1%25eth0]` to `fe80::1`) while leaving IPv4, ASCII DNS and international
+  domain names unchanged.
+
 ### Security
 
 Roadmap phase 1, defects S1–S9, each pinned by a `[Trait("Category", "Security")]` regression test in
