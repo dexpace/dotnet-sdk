@@ -132,6 +132,20 @@ The first publish itself is held on the lead's actions (nuget.org organisation a
   HTTP/2 and DI named clients (`BodyReadCancellationWireTests`, `StalledErrorBodySecurityTests`, `NamedClientSyncReadCancelWireTests`), and
   updated Rule 15 in `write-a-transport.md`, `transport.md` (explicit borrowed-`HttpClient` limits), `conformance.md`, `bodies.md`, `recovery.md`
   and `docs/deviations.md`.
+- **Borrowed `HttpClient` transports refuse default credential headers so cross-origin redirects cannot leak them** (#186; `REDIR-7`,
+  `REDIR-9`, `XCUT-17`, `XCUT-18`, `TRANSPORT-15`, `TRANSPORT-21`, `ASYNC-1`). `SystemNetHttpClient(HttpClient, ...)` constructors now inspect
+  `client.DefaultRequestHeaders` with case-insensitive `Contains` (catching both typed properties and `TryAddWithoutValidation` entries) and
+  throw `ArgumentException` if `Authorization`, `Proxy-Authorization`, or `Cookie` is present, without mutating `DefaultRequestHeaders` or
+  echoing any header value; the message explains why default headers leak below `RedirectPolicy` and directs callers to
+  `BearerTokenAuthPolicy`, `BasicAuthPolicy`, `ApiKeyAuthPolicy`, or `MultiSchemeAuthPolicy`. `ExecuteAsync` (via a faulted task) and
+  `Execute` re-check before each send on borrowed clients and fail with `InvalidOperationException` if any of those headers are added after
+  construction. Non-credential default headers continue to work normally. Added permanent `Security` tests
+  (`BorrowedClientCredentialHeadersSecurityTests`) covering both `SendAsync` and `Send`, updated `docs/sdk-documentation/transport.md` and
+  `docs/sdk-documentation/redirect.md` (including the `DelegatingHandler` caveat ahead of `#194`), `src/Dexpace.Sdk.Http.SystemNet/README.md`,
+  and re-derived `SystemNetHttpClient.cs` line citations in `docs/deviations.md`.
+  **Breaking:** wrapping a borrowed `HttpClient` that carries `Authorization`, `Proxy-Authorization`, or `Cookie` in `DefaultRequestHeaders`
+  now throws `ArgumentException` at construction (or `InvalidOperationException` if added after construction); remove those default headers
+  and authenticate with an SDK auth policy instead.
 
 ### Security
 

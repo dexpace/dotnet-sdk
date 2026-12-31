@@ -124,6 +124,15 @@ wire twin `RedirectCredentialLeakWireTests`: a credential survives neither a cro
 recognised and **crosses origins** on a cross-origin hop. Send such a key with `ApiKeyAuthPolicy`, which stamps per hop and withholds
 off the seed origin, instead of setting it on the request.
 
+**Transport-layer credentials (`#186`).** Credentials stamped below `RedirectPolicy` bypass redirect stripping altogether.
+`SystemNetHttpClient` therefore refuses a borrowed `HttpClient` whose `DefaultRequestHeaders` contains `Authorization`,
+`Proxy-Authorization`, or `Cookie` (throwing `ArgumentException` at construction and `InvalidOperationException` if added later),
+directing callers to the SDK auth policies (`BearerTokenAuthPolicy`, `BasicAuthPolicy`, `ApiKeyAuthPolicy`,
+`MultiSchemeAuthPolicy`). A custom `DelegatingHandler` on a borrowed `HttpClient` or caller-supplied handler likewise runs below
+`RedirectPolicy` and will re-stamp credentials on cross-origin redirects unless authentication goes through the SDK's auth policies
+(a trust-origin signal on `HttpRequestMessage.Options` awaits the runtime trust boundary in `#194`; see
+[`transport.md`](./transport.md)).
+
 ## Events
 
 Five log events, written to the pipeline's logger (that of its `InstrumentationPolicy`) under the same emission guard as

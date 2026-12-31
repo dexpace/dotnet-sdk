@@ -41,7 +41,10 @@ namespace Dexpace.Sdk.Http.SystemNet;
 /// <see cref="ArgumentException"/>. The handler keeps its own proxy and response-drain settings.</description></item>
 /// <item><term><c>(HttpClient)</c>, <c>(HttpClient, ILogger)</c>, <c>(HttpClient, SystemNetHttpClientOptions)</c></term><description>
 /// Borrowed: your client is never disposed or changed. Its handler keeps its own proxy, cookie jar and response-drain settings,
-/// none of which can be inspected or changed here.</description></item>
+/// none of which can be inspected or changed here. A client whose <c>DefaultRequestHeaders</c> carries <c>Authorization</c>,
+/// <c>Proxy-Authorization</c> or <c>Cookie</c> is rejected with <see cref="ArgumentException"/> at construction (and
+/// <see cref="InvalidOperationException"/> if added later), because default headers are stamped below <c>RedirectPolicy</c>
+/// and would leak on a cross-origin redirect; authenticate with an SDK auth policy instead.</description></item>
 /// </list>
 /// <para>
 /// A <see cref="SystemNetHttpClientOptions.Proxy"/> passed with a handler or a client throws <see cref="ArgumentException"/>:
@@ -70,7 +73,11 @@ namespace Dexpace.Sdk.Http.SystemNet;
 /// A followed redirect is detected when the final request URI differs from the one sent in scheme, host, port or
 /// path; a handler that rewrites only the query or fragment (a <c>DelegatingHandler</c> adding <c>api-version</c>, for
 /// example) is not mistaken for one. Two limits follow: a handler that itself rewrites the scheme, host, port or path
-/// is reported as a redirect, and a redirect that ends on the URI originally sent goes undetected.
+/// is reported as a redirect, and a redirect that ends on the URI originally sent goes undetected. A custom
+/// <c>DelegatingHandler</c> that stamps credentials on a borrowed <c>HttpClient</c> or caller-supplied handler also runs
+/// below <c>RedirectPolicy</c> and will re-stamp credentials on cross-origin redirects unless authentication is performed
+/// through the SDK's auth policies (<c>BearerTokenAuthPolicy</c>, <c>BasicAuthPolicy</c>, <c>ApiKeyAuthPolicy</c>, or
+/// <c>MultiSchemeAuthPolicy</c>).
 /// <b>Breaking</b> (phase 1): the parameterless constructor used to follow redirects, and a following caller-supplied
 /// client used to succeed.
 /// </para>
@@ -160,6 +167,15 @@ namespace Dexpace.Sdk.Http.SystemNet;
 /// </remarks>
 public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
 {
+    // REDIR-7, REDIR-9 (#186): headers RedirectPolicy strips on redirects (see RedirectReissue.cs); if carried on a
+    // borrowed HttpClient's DefaultRequestHeaders, System.Net.Http stamps them on every hop below RedirectPolicy.
+    private static readonly string[] s_credentialDefaultHeaders =
+    [
+        "Authorization",
+        "Proxy-Authorization",
+        "Cookie",
+    ];
+
     private readonly SystemHttpClient _client;
     private readonly bool _ownsClient;
     private readonly SendSettings _settings;
@@ -249,6 +265,12 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
     /// request URI whose scheme, host, port or path differs from the one sent) fails the call (see remarks).
     /// </summary>
     /// <param name="client">The HTTP client to wrap.</param>
+    /// <exception cref="ArgumentNullException"><paramref name="client"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="client"/> carries <c>Authorization</c>, <c>Proxy-Authorization</c> or <c>Cookie</c> in
+    /// <c>DefaultRequestHeaders</c> (REDIR-7, REDIR-9, XCUT-17). Authenticate with an SDK auth policy
+    /// (<c>BearerTokenAuthPolicy</c>, <c>BasicAuthPolicy</c>, <c>ApiKeyAuthPolicy</c>, or <c>MultiSchemeAuthPolicy</c>) instead.
+    /// </exception>
     /// <remarks>
     /// <b>Breaking</b> (phase 8b): the transport's default deadline, 100 seconds, now bounds a call that sets no
     /// <see cref="RequestOptions.Timeout"/> even when <paramref name="client"/>'s own <c>Timeout</c> is longer (before, that
@@ -275,6 +297,12 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
     /// <b>Breaking</b> (phase 8b): these were events 1 to 3, and a repeated drop was a <see cref="LogLevel.Warning"/> each time.
     /// Use <see cref="SystemNetHttpClientOptions.HeaderDropLogging"/> to log every drop loudly or only at debug.
     /// </param>
+    /// <exception cref="ArgumentNullException"><paramref name="client"/> or <paramref name="logger"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="client"/> carries <c>Authorization</c>, <c>Proxy-Authorization</c> or <c>Cookie</c> in
+    /// <c>DefaultRequestHeaders</c> (REDIR-7, REDIR-9, XCUT-17). Authenticate with an SDK auth policy
+    /// (<c>BearerTokenAuthPolicy</c>, <c>BasicAuthPolicy</c>, <c>ApiKeyAuthPolicy</c>, or <c>MultiSchemeAuthPolicy</c>) instead.
+    /// </exception>
     /// <remarks>
     /// <b>Breaking</b> (phase 8b): the transport's default deadline, 100 seconds, now bounds a call that sets no
     /// <see cref="RequestOptions.Timeout"/> even when <paramref name="client"/>'s own <c>Timeout</c> is longer (before, that
@@ -297,8 +325,10 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
     /// </param>
     /// <exception cref="ArgumentNullException"><paramref name="client"/> or <paramref name="options"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentException">
-    /// <paramref name="options"/> carries a proxy or enables <see cref="SystemNetHttpClientOptions.AllowCookies"/>: a borrowed
-    /// client's handler cannot be inspected or changed (TRANSPORT-15).
+    /// <paramref name="client"/> carries <c>Authorization</c>, <c>Proxy-Authorization</c> or <c>Cookie</c> in
+    /// <c>DefaultRequestHeaders</c> (REDIR-7, REDIR-9, XCUT-17), or <paramref name="options"/> carries a proxy or enables
+    /// <see cref="SystemNetHttpClientOptions.AllowCookies"/>: a borrowed client's handler cannot be inspected or changed
+    /// (TRANSPORT-15).
     /// </exception>
     /// <remarks>
     /// <see cref="SystemNetHttpClientOptions.Timeout"/> is a deadline on top of <paramref name="client"/>'s own <c>Timeout</c>, not in
@@ -329,6 +359,11 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(options);
+        if (construction == Construction.Borrowed)
+        {
+            ThrowIfHasCredentialDefaultHeaders(client, atConstruction: true);
+        }
+
         _client = client;
         _ownsClient = construction != Construction.Borrowed;
         _drops = new HeaderDropLog(options.Logger, options.HeaderDropLogging);
@@ -367,6 +402,10 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
     /// classification).
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The transport was disposed (SEAM-15); delivered through the returned task.</exception>
+    /// <exception cref="InvalidOperationException">
+    /// A borrowed <c>HttpClient</c> was mutated after construction to carry <c>Authorization</c>, <c>Proxy-Authorization</c>
+    /// or <c>Cookie</c> in <c>DefaultRequestHeaders</c> (REDIR-7, REDIR-9, XCUT-17); delivered through the returned task.
+    /// </exception>
     /// <exception cref="SdkException">
     /// A caller-supplied client followed a redirect itself (TRANSPORT-1): the final request URI differs from the one
     /// sent in scheme, host, port or path. The response has been disposed.
@@ -376,6 +415,11 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(options);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (!_ownsClient)
+        {
+            ThrowIfHasCredentialDefaultHeaders(_client, atConstruction: false);
+        }
+
         using var message = _mapper.Map(request);
 
         // The handler rewrites message.RequestUri in place when it follows a redirect, so keep what was sent.
@@ -425,6 +469,10 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
     /// </para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">The transport was disposed (SEAM-15).</exception>
+    /// <exception cref="InvalidOperationException">
+    /// A borrowed <c>HttpClient</c> was mutated after construction to carry <c>Authorization</c>, <c>Proxy-Authorization</c>
+    /// or <c>Cookie</c> in <c>DefaultRequestHeaders</c> (REDIR-7, REDIR-9, XCUT-17).
+    /// </exception>
     /// <exception cref="NotSupportedException">The primary handler implements no <c>Send</c>, or the body implements no synchronous write.</exception>
     /// <exception cref="SdkException">
     /// A caller-supplied client followed a redirect itself (TRANSPORT-1), as <see cref="ExecuteAsync"/> documents.
@@ -434,6 +482,11 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(options);
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+        if (!_ownsClient)
+        {
+            ThrowIfHasCredentialDefaultHeaders(_client, atConstruction: false);
+        }
+
         using var message = _mapper.Map(request);
 
         var sentUri = message.RequestUri!;
@@ -611,6 +664,46 @@ public sealed class SystemNetHttpClient : IAsyncHttpClient, IHttpClient
                 "SystemNetHttpClientOptions.AllowCookies cannot be used with a borrowed HttpClient: its handler and cookie jar "
                 + "cannot be inspected or changed (TRANSPORT-15). Configure UseCookies on the client's handler, or pass the handler directly.",
                 nameof(options));
+    }
+
+    // REDIR-7, REDIR-9, XCUT-17, XCUT-18 (#186): HttpClient stamps DefaultRequestHeaders onto every request below
+    // RedirectPolicy, so a credential header left there leaks on a cross-origin redirect. Checked at construction
+    // (ArgumentException) and before each send on a borrowed client (InvalidOperationException) without mutating
+    // DefaultRequestHeaders (TRANSPORT-15) or ever reading or echoing header values (XCUT-18).
+    private static void ThrowIfHasCredentialDefaultHeaders(SystemHttpClient client, bool atConstruction)
+    {
+        var defaults = client.DefaultRequestHeaders;
+        string? offending = null;
+        var count = 0;
+        foreach (var name in s_credentialDefaultHeaders)
+        {
+            if (!defaults.Contains(name))
+            {
+                continue;
+            }
+
+            offending = count == 0 ? $"'{name}'" : $"{offending}, '{name}'";
+            count++;
+        }
+
+        if (count == 0)
+        {
+            return;
+        }
+
+        var noun = count == 1 ? "credential default header" : "credential default headers";
+        var message =
+            $"The borrowed HttpClient carries {noun} {offending} in DefaultRequestHeaders, which HttpClient stamps "
+            + "below the SDK's RedirectPolicy and would leak on a cross-origin redirect (REDIR-7, REDIR-9, XCUT-17). "
+            + "Remove credential headers from DefaultRequestHeaders and authenticate with an SDK auth policy instead "
+            + "(BearerTokenAuthPolicy, BasicAuthPolicy, ApiKeyAuthPolicy, or MultiSchemeAuthPolicy).";
+
+        if (atConstruction)
+        {
+            throw new ArgumentException(message, nameof(client));
+        }
+
+        throw new InvalidOperationException(message);
     }
 
     // TRANSPORT-15: a proxy in the options is meaningful only for the handler the transport builds itself.
