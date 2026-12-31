@@ -14,8 +14,12 @@ using Xunit;
 
 namespace Dexpace.Sdk.Core.Tests.Pipeline;
 
-/// <summary>AUTH-27, AUTH-29, AUTH-30, AUTH-36: the bearer policy inside the default composition.</summary>
+/// <summary>
+/// AUTH-27, AUTH-29, AUTH-30, AUTH-36: the bearer policy inside the default composition. It records the <c>Dexpace.Sdk</c> source, so it
+/// shares the collection of every class that does: some of their tests need that source to have no listener.
+/// </summary>
 [Trait("Category", "Unit")]
+[Collection("Instrumentation")]
 public sealed class BearerPipelineTests
 {
     private static readonly DateTimeOffset s_farFuture = new(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
@@ -33,8 +37,7 @@ public sealed class BearerPipelineTests
     [Fact]
     public async Task A_challenged_bearer_call_through_the_default_pipeline_succeeds_with_one_resend()
     {
-        // Scoped: this class is not in the "Instrumentation" collection, so an unscoped recorder also counted the attempt
-        // spans of default-pipeline tests running in parallel (P5c-15).
+        // Scoped: an unscoped recorder also counted the attempt spans of default-pipeline tests in other collections (P5c-15).
         using var recorder = ActivityRecorder.Scoped("Dexpace.Sdk");
         var credential = new CountingCredential();
         using var transport = new ScriptedTransport(TestResponses.Unauthorized("Bearer realm=\"r\""), TestResponses.Create(Status.Ok));
