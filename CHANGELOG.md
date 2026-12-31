@@ -91,6 +91,12 @@ Not built, each with a trigger (`docs/first-release.md`, "Post-v1 packages"):
 
 The first publish itself is held on the lead's actions (nuget.org organisation and `Dexpace.*` prefix, trusted publishing, the `nuget` environment, the `main` ruleset): `docs/first-release.md`.
 
+### Phase 13 — Security and stand-alone defects (#189)
+
+#### Fixed
+
+- **`UrlRedactor` and `SuccessDeserializingHandler` no longer leak credentials from authority-less scheme-prefixed URLs** (#184; `OBS-11`, `OBS-15`, `OBS-16`, `XCUT-19`). `UrlRedactor.Redact` now fails closed to `[malformed url]` on authority-less scheme-prefixed inputs such as `https:/user:pw@h/x`, `https:user:pw@h/x`, `http:/u:p@h?q=1`, `ftp:/u:p@h` and `foo:user:pw@h/x` (preserving plain `mailto:local@domain` addresses and relative paths carrying `@`), `UrlRedactor.RedactHeaderValue` masks those credentials by surgery without returning the sentinel, and `SuccessDeserializingHandler` no longer resolves scheme-prefixed `Location` headers relatively against the request URL into the path. Pinned by permanent `[Trait("Category", "Security")]` tests in `tests/Dexpace.Sdk.Core.Tests/Security/UrlRedactionAuthoritylessTests.cs`.
+
 ### Security
 
 Roadmap phase 1, defects S1–S9, each pinned by a `[Trait("Category", "Security")]` regression test in
