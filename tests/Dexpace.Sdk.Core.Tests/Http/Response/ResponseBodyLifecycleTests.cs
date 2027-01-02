@@ -7,6 +7,7 @@ using Dexpace.Sdk.Core.Errors;
 using Dexpace.Sdk.Core.Http.Common;
 using Dexpace.Sdk.Core.Http.Response;
 using Dexpace.Sdk.TestSupport.Streams;
+using Dexpace.Sdk.TestSupport.Threading;
 using Xunit;
 
 namespace Dexpace.Sdk.Core.Tests.Http.Responses;
@@ -146,12 +147,11 @@ public class ResponseBodyLifecycleTests
     {
         const int Contenders = 16;
         var body = new ReleaseCountingBody();
-        using var barrier = new Barrier(Contenders);
 
-        var tasks = Enumerable.Range(0, Contenders).Select(i => Task.Run(
-            async () =>
+        await Contention.RaceAsync(
+            Contenders,
+            async i =>
             {
-                barrier.SignalAndWait(Token);
                 if (i % 2 == 0)
                 {
                     body.Dispose();
@@ -161,8 +161,7 @@ public class ResponseBodyLifecycleTests
                     await body.DisposeAsync();
                 }
             },
-            Token));
-        await Task.WhenAll(tasks);
+            Token);
 
         Assert.Equal(1, body.Releases);
     }

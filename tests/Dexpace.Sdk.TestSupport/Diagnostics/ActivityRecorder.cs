@@ -43,12 +43,14 @@ public sealed class ActivityRecorder : IDisposable
             _previous = Activity.Current;
         }
 
+        // The callbacks run on other threads from the moment the listener is registered, before Root exists, so they carry the scoped flag
+        // themselves: there is no field to set too late.
         _listener = new ActivityListener
         {
             ShouldListenTo = source => names.Contains(source.Name),
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
-            ActivityStarted = activity => Record(_started, activity),
-            ActivityStopped = activity => Record(_stopped, activity),
+            ActivityStarted = activity => Record(_started, activity, scoped),
+            ActivityStopped = activity => Record(_stopped, activity, scoped),
         };
         ActivitySource.AddActivityListener(_listener);
 
@@ -104,16 +106,13 @@ public sealed class ActivityRecorder : IDisposable
         _rootSource?.Dispose();
     }
 
-    private void Record(List<Activity> list, Activity activity)
+    private void Record(List<Activity> list, Activity activity, bool scoped)
     {
-        if (Root is null && _rootSource is not null)
+        // Read Root once: another thread's activity can stop while the constructor is still creating it.
+        var root = Root;
+        if (scoped && (root is null || ReferenceEquals(activity, root) || activity.TraceId != root.TraceId))
         {
-            // The root is being created: it is neither reported nor does it have a trace to compare with yet.
-            return;
-        }
-
-        if (_rootSource is not null && (ReferenceEquals(activity, Root) || activity.TraceId != Root!.TraceId))
-        {
+            // Before the root exists nothing of this recorder's trace has started, so whatever stops then is foreign.
             return;
         }
 

@@ -6,6 +6,7 @@
 using Dexpace.Sdk.Core.Errors;
 using Dexpace.Sdk.Core.Http.Common;
 using Dexpace.Sdk.Core.Http.Response;
+using Dexpace.Sdk.TestSupport.Threading;
 using Dexpace.Sdk.TestSupport.Transports;
 using Xunit;
 
@@ -104,12 +105,11 @@ public class ResponseDisposeLatchTests
         const int Contenders = 16;
         var body = new DisposalCountingBody();
         var response = TestResponses.Create(Status.Ok, body: body);
-        using var barrier = new Barrier(Contenders);
 
-        await Task.WhenAll(Enumerable.Range(0, Contenders).Select(i => Task.Run(
-            async () =>
+        await Contention.RaceAsync(
+            Contenders,
+            async i =>
             {
-                barrier.SignalAndWait(Token);
                 if (i % 2 == 0)
                 {
                     response.Dispose();
@@ -119,7 +119,7 @@ public class ResponseDisposeLatchTests
                     await response.DisposeAsync();
                 }
             },
-            Token)));
+            Token);
 
         Assert.Equal(1, body.DisposeCount);
     }

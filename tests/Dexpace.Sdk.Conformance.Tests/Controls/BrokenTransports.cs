@@ -591,7 +591,8 @@ internal static class BrokenTransports
 
     /// <summary>
     /// A transport that stops waiting for a call when its token is cancelled but never disposes the response that then
-    /// arrives for nobody: the orphaned response of a lost cancel race.
+    /// arrives for nobody: the orphaned response of a lost cancel race. Every call but the kit's own probe loses that race here, whichever
+    /// came first: left to timing, a loaded host delivers each response before its cancel, nothing is orphaned and the control goes uncaught.
     /// </summary>
     internal static IAsyncHttpClient OrphansLateResponses() =>
         Around(async (request, options, ct, inner) =>
@@ -600,7 +601,7 @@ internal static class BrokenTransports
             _ = call.ContinueWith(task => Leaks.Root(task), CancellationToken.None, TaskContinuationOptions.OnlyOnRanToCompletion, TaskScheduler.Default);
             var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var registration = ct.Register(() => cancelled.TrySetResult());
-            await Task.WhenAny(call, cancelled.Task);
+            await (request.Url.AbsolutePath == Check.ProbePath ? Task.WhenAny(call, cancelled.Task) : cancelled.Task);
             ct.ThrowIfCancellationRequested();
             return await call;
         });

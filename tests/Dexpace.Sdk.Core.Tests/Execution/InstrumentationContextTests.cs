@@ -13,9 +13,12 @@ using Xunit;
 
 namespace Dexpace.Sdk.Core.Tests.Execution;
 
-/// <summary>CTX-14, CTX-15, CTX-20: the correlation bundle.</summary>
+/// <summary>
+/// CTX-14, CTX-15, CTX-20: the correlation bundle. One test needs the process to have no <c>Dexpace.Sdk</c> listener and another changes the
+/// process-wide <see cref="Activity.DefaultIdFormat"/>, so the class runs alone (<c>NoDiagnosticListeners</c>).
+/// </summary>
 [Trait("Category", "Unit")]
-[Collection("Instrumentation")]
+[Collection("NoDiagnosticListeners")]
 public sealed class InstrumentationContextTests
 {
     private static readonly string[] s_blankNames = [null!, string.Empty, "  "];
@@ -144,8 +147,7 @@ public sealed class InstrumentationContextTests
     [Fact]
     public void None_never_starts_an_activity_even_with_a_listener()
     {
-        // Scoped: the listener is process-wide, and a test in another collection that runs the default pipeline starts its
-        // own "GET" span on the same source while this one listens (P5c-15). An activity None started would join the root's trace.
+        // Scoped, so that something is Activity.Current: an activity None started would join the root's trace and be recorded.
         using var recorder = ActivityRecorder.Scoped("Dexpace.Sdk");
 
         Assert.Null(InstrumentationContext.None.StartActivity("op"));

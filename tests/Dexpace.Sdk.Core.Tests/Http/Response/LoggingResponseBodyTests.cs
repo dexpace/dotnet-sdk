@@ -13,6 +13,7 @@ using Dexpace.Sdk.Core.Errors;
 using Dexpace.Sdk.Core.Http.Common;
 using Dexpace.Sdk.Core.Http.Response;
 using Dexpace.Sdk.TestSupport.Diagnostics;
+using Dexpace.Sdk.TestSupport.Threading;
 using Xunit;
 
 namespace Dexpace.Sdk.Core.Tests.Http.Responses;
@@ -225,17 +226,13 @@ public sealed class LoggingResponseBodyTests : IDisposable
     {
         const int Contenders = 16;
         var (wrapper, spy, _) = Wrap(Bytes(1000), 4096);
-        using var barrier = new Barrier(Contenders);
 
-        var results = await Task.WhenAll(Enumerable.Range(0, Contenders).Select(i => Task.Run(
-            async () =>
-            {
-                barrier.SignalAndWait(Token);
-                return i % 2 == 0
-                    ? await ReadAllAsync(await wrapper.OpenReadAsync(Token))
-                    : await wrapper.SnapshotAsync(Token);
-            },
-            Token)));
+        var results = await Contention.RaceAsync(
+            Contenders,
+            async i => i % 2 == 0
+                ? await ReadAllAsync(await wrapper.OpenReadAsync(Token))
+                : await wrapper.SnapshotAsync(Token),
+            Token);
 
         Assert.Equal(1, spy.Opens);
         Assert.All(results, r => Assert.Equal(Bytes(1000), r));
@@ -278,12 +275,11 @@ public sealed class LoggingResponseBodyTests : IDisposable
     {
         const int Contenders = 16;
         var (wrapper, spy, _) = Wrap(Bytes(5000), 100_000);
-        using var barrier = new Barrier(Contenders);
 
-        await Task.WhenAll(Enumerable.Range(0, Contenders).Select(i => Task.Run(
-            async () =>
+        await Contention.RaceAsync(
+            Contenders,
+            async i =>
             {
-                barrier.SignalAndWait(Token);
                 if (i % 2 == 0)
                 {
                     using var sync = wrapper.OpenRead(Token);
@@ -293,7 +289,7 @@ public sealed class LoggingResponseBodyTests : IDisposable
                     await using var async = await wrapper.OpenReadAsync(Token);
                 }
             },
-            Token)));
+            Token);
 
         Assert.Equal(1, spy.Opens);
     }

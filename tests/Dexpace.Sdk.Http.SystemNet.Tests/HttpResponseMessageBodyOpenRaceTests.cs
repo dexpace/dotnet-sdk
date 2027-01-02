@@ -24,8 +24,11 @@ public sealed class HttpResponseMessageBodyOpenRaceTests
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     // How long the test waits for a second caller to reach the content before it decides there is none: a caller that is going to
-    // enter does so in microseconds, so this only bounds the passing case.
+    // enter does so in microseconds (OpenAsync returns once its thread runs), so this only bounds the passing case.
     private static readonly TimeSpan s_grace = TimeSpan.FromMilliseconds(250);
+
+    // How long the first opener may take to reach the content. It must arrive, so this only bounds a failing run.
+    private static readonly TimeSpan s_arrival = TimeSpan.FromSeconds(30);
 
     public static TheoryData<string, string> FacePairs() =>
         new() { { "async", "async" }, { "sync", "sync" }, { "sync", "async" }, { "async", "sync" } };
@@ -36,9 +39,13 @@ public sealed class HttpResponseMessageBodyOpenRaceTests
     private sealed class OnceContent(int failFirst = 0) : HttpContent
     {
         private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _entered;
 
         public int Entered => Volatile.Read(ref _entered);
+
+        /// <summary>Completes when the first caller has entered.</summary>
+        public Task Reached => _reached.Task;
 
         public void Release() => _gate.TrySetResult();
 
@@ -68,6 +75,7 @@ public sealed class HttpResponseMessageBodyOpenRaceTests
         private (MemoryStream Stream, IOException? Failure) Consume()
         {
             var entry = Interlocked.Increment(ref _entered);
+            _reached.TrySetResult();
             if (entry > 1 + failFirst)
             {
                 throw new InvalidOperationException("The stream was already consumed. It can only be read once.");
@@ -80,10 +88,37 @@ public sealed class HttpResponseMessageBodyOpenRaceTests
     private static HttpResponseMessageBody BodyOver(OnceContent content) =>
         new(new HttpResponseMessage(HttpStatusCode.OK) { Content = content });
 
-    private static Task<Stream> OpenAsync(HttpResponseMessageBody body, string face, CancellationToken token) =>
-        face == "async" ? body.OpenReadAsync(token) : Task.Run(() => body.OpenRead(token), Ct);
+    // A synchronous open blocks its thread, so it gets one of its own and is running when this returns. On the thread pool it waited for a
+    // worker, which a loaded CI host took longer than the grace to supply: the open meant to be second then ran first.
+    private static Task<Stream> OpenAsync(HttpResponseMessageBody body, string face, CancellationToken token)
+    {
+        if (face == "async")
+        {
+            return body.OpenReadAsync(token);
+        }
+
+        var running = new ManualResetEventSlim();
+        var open = Task.Factory.StartNew(
+            () =>
+            {
+                running.Set();
+                return body.OpenRead(token);
+            },
+            Ct,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+        running.Wait(Ct);
+        return open;
+    }
 
     private static void WaitUntilEntered(OnceContent content, int count) => SpinWait.SpinUntil(() => content.Entered >= count, s_grace);
+
+    // The opener the scenario holds at the gate: waited for, never assumed. An opener that ends without arriving ends the wait too.
+    private static async Task WaitForOpenerAsync(OnceContent content, Task opener)
+    {
+        await Task.WhenAny(content.Reached, opener).WaitAsync(s_arrival, Ct);
+        Assert.True(content.Entered >= 1, $"the first open ended ({opener.Status}) without reaching the content: {opener.Exception?.InnerException}");
+    }
 
     [Theory]
     [MemberData(nameof(FacePairs))]
@@ -94,7 +129,7 @@ public sealed class HttpResponseMessageBodyOpenRaceTests
         try
         {
             var first = OpenAsync(body, firstFace, Ct);
-            WaitUntilEntered(content, 1);
+            await WaitForOpenerAsync(content, first);
             var second = OpenAsync(body, secondFace, Ct);
             WaitUntilEntered(content, 2);
             content.Release();
@@ -141,7 +176,7 @@ public sealed class HttpResponseMessageBodyOpenRaceTests
         try
         {
             var first = OpenAsync(body, "sync", Ct);
-            WaitUntilEntered(content, 1);
+            await WaitForOpenerAsync(content, first);
             var second = OpenAsync(body, secondFace, Ct);
             WaitUntilEntered(content, 2);
             content.Release();
@@ -168,7 +203,7 @@ public sealed class HttpResponseMessageBodyOpenRaceTests
         try
         {
             var first = OpenAsync(body, "sync", Ct);
-            WaitUntilEntered(content, 1);
+            await WaitForOpenerAsync(content, first);
             var waiting = OpenAsync(body, face, cancel.Token);
             WaitUntilEntered(content, 2);
             await cancel.CancelAsync();
@@ -194,7 +229,7 @@ public sealed class HttpResponseMessageBodyOpenRaceTests
         try
         {
             var opening = OpenAsync(body, firstFace, Ct);
-            WaitUntilEntered(content, 1);
+            await WaitForOpenerAsync(content, opening);
             var waiting = OpenAsync(body, secondFace, Ct);
             WaitUntilEntered(content, 2);
             await body.DisposeAsync();

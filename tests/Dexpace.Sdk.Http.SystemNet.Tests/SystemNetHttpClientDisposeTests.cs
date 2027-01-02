@@ -5,6 +5,7 @@
 
 using System.Net;
 using Dexpace.Sdk.Core.Http.Request;
+using Dexpace.Sdk.TestSupport.Threading;
 using Xunit;
 using SystemHttpClient = System.Net.Http.HttpClient;
 
@@ -69,12 +70,11 @@ public sealed class SystemNetHttpClientDisposeTests
     {
         const int Contenders = 16;
         var transport = new SystemNetHttpClient();
-        using var barrier = new Barrier(Contenders);
 
-        await Task.WhenAll(Enumerable.Range(0, Contenders).Select(i => Task.Run(
-            async () =>
+        await Contention.RaceAsync(
+            Contenders,
+            async i =>
             {
-                barrier.SignalAndWait(TestContext.Current.CancellationToken);
                 if (i % 2 == 0)
                 {
                     transport.Dispose();
@@ -84,7 +84,7 @@ public sealed class SystemNetHttpClientDisposeTests
                     await transport.DisposeAsync();
                 }
             },
-            TestContext.Current.CancellationToken)));
+            TestContext.Current.CancellationToken);
 
         Assert.Equal(1, transport.OwnedClientReleases);
     }
